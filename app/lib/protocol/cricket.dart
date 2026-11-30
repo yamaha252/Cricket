@@ -127,6 +127,10 @@ class Command {
   static Uint8List dfu() => Uint8List.fromList([0x03]);
   static Uint8List forget() => Uint8List.fromList([0x04]);
   static Uint8List defaults() => Uint8List.fromList([0x05]);
+
+  /// Search mode: the beacon advertises every 100 ms for [minutes] (it caps
+  /// them at 10), 0 ends it.
+  static Uint8List search(int minutes) => Uint8List.fromList([0x06, minutes.clamp(0, 255)]);
 }
 
 // ---------------------------------------------------------------- settings TLV

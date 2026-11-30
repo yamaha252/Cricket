@@ -30,15 +30,35 @@ class _BeaconPageState extends State<BeaconPage> {
   String? _connected; // address of the open GATT link
   String? _contact;
 
+  // Search mode (docs/protocol.md, SEARCH): while this page is open the
+  // beacon is asked to advertise every 100 ms, so the dial follows the phone.
+  static const _searchMinutes = 5;
+  static const _searchNearDbm = -75; // stronger than this, packets do not get lost
+  static final _never = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _search = true; // wanted by the user
+  bool _searchHold = false; // another page owns the GATT link
+  bool _searchUnsupported = false; // older firmware
+  DateTime? _searchUntil; // the beacon's search mode runs until then, by our count
+  DateTime _searchTried = _never;
+  int _searchFails = 0; // in a row: each next attempt waits twice as long
+  String? _searchNote; // why it is not on
+  DateTime? _searchSlowSince; // on by our count, yet packets are sparse
+  int _searchResends = 0; // asked again for that reason, without effect so far
+  Timer? _searchTimer;
+
   @override
   void initState() {
     super.initState();
     Ble.instance.keepScreenOn(true);
     _beepTimer = Timer.periodic(const Duration(milliseconds: 50), (_) => _tick());
+    _searchTimer = Timer.periodic(const Duration(seconds: 1), (_) => _searchTick());
   }
 
   @override
   void dispose() {
+    // The beacon is not told to stop: that takes a connection this page can
+    // no longer own; its search mode runs out by itself within minutes.
+    _searchTimer?.cancel();
     _beepTimer?.cancel();
     Ble.instance.keepScreenOn(false);
     if (_connected != null) Ble.instance.disconnect();
@@ -58,11 +78,116 @@ class _BeaconPageState extends State<BeaconPage> {
     }
   }
 
+  // ---------------------------------------------------------------- search mode
+
+  /// Switches the beacon's search mode on and renews it a minute before it
+  /// runs out. A failed attempt is repeated after 30 s, then 1, 2 and 4 min:
+  /// each one takes the scanner away for a few seconds.
+  Future<void> _searchTick() async {
+    if (!mounted || !_search || _searchHold || _searchUnsupported || _busy) return;
+    final store = Services.of(context).beacons;
+    final r = store.beacons[widget.id];
+    if (r == null || r.age > r.heardWindow) return;
+    final now = DateTime.now();
+    // The beacon drops search mode by itself when the drone is armed or the
+    // beacon restarts, and nothing in its advertising says so. A strong signal
+    // with sparse packets for 15 s means that, not range: ask again. Twice at
+    // most: a phone whose scanner passes few packets would ask forever.
+    if (r.fast) _searchResends = 0;
+    if (_searchUntil != null &&
+        !r.fast &&
+        _searchResends < 2 &&
+        (r.smoothRssi ?? -127) > _searchNearDbm) {
+      _searchSlowSince ??= now;
+      if (now.difference(_searchSlowSince!) >= const Duration(seconds: 15)) {
+        _searchUntil = null;
+        _searchSlowSince = null;
+        _searchResends++;
+      }
+    } else {
+      _searchSlowSince = null;
+    }
+    if (_searchUntil != null && _searchUntil!.difference(now) > const Duration(minutes: 1)) return;
+    if (now.difference(_searchTried) < Duration(seconds: 30 << _searchFails.clamp(0, 3))) return;
+    _searchTried = now;
+    // The command is open to everyone while the beacon is lost, otherwise it
+    // needs the bond. iOS never tells an app whether it is bonded: there a
+    // beacon marked as own is taken as bonded.
+    var allowed = r.status.mode.isLost;
+    if (!allowed && store.mine.containsKey(r.id)) {
+      allowed = defaultTargetPlatform != TargetPlatform.android ||
+          await Ble.instance.bondState(r.address).catchError((_) => 'none') == 'bonded';
+    }
+    if (!mounted || _busy || !_search || _searchHold) return;
+    if (!allowed) {
+      setState(() => _searchNote = 'Доступен привязанному телефону или когда маячок в тревоге');
+      return;
+    }
+    await _sendSearch(_searchMinutes);
+  }
+
+  Future<void> _sendSearch(int minutes) async {
+    int? status;
+    final ok = await _withLink(() async {
+      status = await Ble.instance.write(controlUuid, Command.search(minutes));
+    }, quiet: true);
+    if (!mounted) return;
+    setState(() {
+      if (ok && status == 0) {
+        _searchUntil = minutes == 0 ? null : DateTime.now().add(Duration(minutes: minutes));
+        _searchNote = null;
+        _searchFails = 0;
+        _searchSlowSince = null;
+      } else if (minutes == 0) {
+        _searchNote = null; // it runs out by itself
+      } else if (status == 6) {
+        _searchUnsupported = true; // "request not supported": firmware without SEARCH
+      } else {
+        _searchFails++;
+        _searchUntil = null;
+        _searchNote = status == 5 || status == 15
+            ? 'Не включён: телефон не привязан к маячку'
+            : 'Не включён: маячок не ответил, попытка повторится';
+      }
+    });
+  }
+
+  void _setSearch(bool on) {
+    setState(() {
+      _search = on;
+      _searchNote = null;
+      _searchTried = _never;
+      _searchFails = 0;
+      _searchResends = 0;
+    });
+    if (!on && _searchUntil != null && !_busy) {
+      _searchUntil = null;
+      _sendSearch(0);
+    }
+  }
+
+  String _searchText(BeaconRecord r) {
+    if (_searchUnsupported) return 'Прошивка маячка его не поддерживает';
+    if (!_search) return 'Выключен: маячок шлёт пакеты редко, показания запаздывают';
+    if (_searchNote != null) return _searchNote!;
+    // Past the end without a renewal (the beacon went silent): it is off again.
+    if (_searchUntil == null || _searchUntil!.isBefore(DateTime.now())) {
+      return r.age > r.heardWindow ? 'Включится, когда маячок будет слышен' : 'Включается…';
+    }
+    if (r.fast) return 'Маячок шлёт пакеты 10 раз в секунду';
+    return (r.smoothRssi ?? -127) > _searchNearDbm
+        ? 'Включён, но пакеты доходят редко'
+        : 'Включён, но пакеты доходят редко: сигнал слабый';
+  }
+
   // ---------------------------------------------------------------- GATT actions
 
-  Future<void> _withLink(Future<void> Function() action) async {
+  /// Runs [action] over a GATT link and drops the link. Returns false when it
+  /// failed; [quiet] keeps the failure off the screen (background actions).
+  Future<bool> _withLink(Future<void> Function() action, {bool quiet = false}) async {
     final r = Services.of(context).beacons.beacons[widget.id];
-    if (r == null) return;
+    if (r == null) return false;
+    var ok = false;
     setState(() => _busy = true);
     try {
       if (_connected != r.address) {
@@ -73,18 +198,19 @@ class _BeaconPageState extends State<BeaconPage> {
             .then((_) => _connected = null);
       }
       await action();
+      ok = true;
     } on TimeoutException {
       // The native side may still be waiting (pairing dialog left open):
       // dropping the link frees it for the next action.
       _connected = null;
       await Ble.instance.disconnect();
-      if (mounted) showSnack(context, 'Маячок не ответил вовремя');
+      if (mounted && !quiet) showSnack(context, 'Маячок не ответил вовремя');
     } on PlatformException catch (e) {
-      if (mounted) showSnack(context, e.message ?? e.code);
+      if (mounted && !quiet) showSnack(context, e.message ?? e.code);
     } on BleException catch (e) {
       _connected = null;
       var msg = '$e';
-      if (e.message == 'Disconnected') {
+      if (e.message == 'Disconnected' && !quiet) {
         // The beacon drops a phone that tries to pair outside the pairing
         // window (a command needing encryption makes Android try).
         // iOS never tells an app whether it is bonded, so no hint there.
@@ -94,7 +220,7 @@ class _BeaconPageState extends State<BeaconPage> {
             ? 'Телефон не привязан: удержите кнопку маячка 3 с и нажмите «Привязать»'
             : 'Связь с маячком прервалась';
       }
-      if (mounted) showSnack(context, msg);
+      if (mounted && !quiet) showSnack(context, msg);
     } finally {
       // Drop the link after every action: while a GATT connection is open the
       // Pixel delivers no scan results, so the RSSI dial and the bearing
@@ -105,6 +231,7 @@ class _BeaconPageState extends State<BeaconPage> {
       }
       if (mounted) setState(() => _busy = false);
     }
+    return ok;
   }
 
   Future<void> _command(Uint8List cmd, String done) => _withLink(() async {
@@ -158,6 +285,8 @@ class _BeaconPageState extends State<BeaconPage> {
       store.setMine(
           widget.id, label == null || label.isEmpty ? store.labelOf(widget.id) : label);
       if (mounted) showSnack(context, 'Маячок привязан');
+      _searchTried = _never; // the bond opens search mode: try now
+      _searchFails = 0;
     });
   }
 
@@ -242,7 +371,14 @@ class _BeaconPageState extends State<BeaconPage> {
             padding: const EdgeInsets.all(12),
             children: [
               if (_busy) const LinearProgressIndicator(),
-              _HotCold(record: r, sound: _sound, onSound: (v) => setState(() => _sound = v)),
+              _HotCold(
+                record: r,
+                sound: _sound,
+                onSound: (v) => setState(() => _sound = v),
+                search: _search && !_searchUnsupported,
+                searchText: _searchText(r),
+                onSearch: _searchUnsupported ? null : _setSearch,
+              ),
               _trackCard(services, r),
               _infoCard(services, r),
               if (s.mode.isLost && !mine) _foundCard(r),
@@ -294,7 +430,7 @@ class _BeaconPageState extends State<BeaconPage> {
       ('ID', s.idHex),
       ('Режим', '${s.mode.label}, ${modeDuration(s)}'),
       ('Батарея', '${(s.batteryMv / 1000).toStringAsFixed(2)} В'),
-      ('Радио', '${phyLabel(r)} · пакетов Coded ${r.codedPackets}, 1M ${r.oneMPackets}'),
+      ('Радио', '${phyLabel(r)} · пакетов Coded ${r.codedPackets}, 1M ${r.oneMPackets}, сейчас ${r.packetRate.toStringAsFixed(1)} в секунду'),
       ('RSSI на 1 м', '${s.txAt1m} дБм'),
       ('Флаги', s.flags.describe().isEmpty ? '—' : s.flags.describe().join(', ')),
       ('Последний пакет', '${formatAge(r.age)} назад'),
@@ -384,8 +520,10 @@ class _BeaconPageState extends State<BeaconPage> {
                           _connected = null;
                         }
                         if (!mounted) return;
-                        Navigator.of(context).push(MaterialPageRoute(
+                        _searchHold = true;
+                        await Navigator.of(context).push(MaterialPageRoute(
                             builder: (_) => BeaconSettingsPage(address: r.address, title: store.labelOf(r.id))));
+                        _searchHold = false;
                       },
               ),
             if (mine) OutlinedButton(onPressed: b ? null : _readContact, child: const Text('Контакт')),
@@ -435,18 +573,33 @@ class _BeaconPageState extends State<BeaconPage> {
 }
 
 class _HotCold extends StatelessWidget {
-  const _HotCold({required this.record, required this.sound, required this.onSound});
+  const _HotCold({
+    required this.record,
+    required this.sound,
+    required this.onSound,
+    required this.search,
+    required this.searchText,
+    required this.onSearch,
+  });
   final BeaconRecord record;
   final bool sound;
   final ValueChanged<bool> onSound;
+  final bool search;
+  final String searchText;
+  final ValueChanged<bool>? onSearch; // null: the beacon cannot do it
 
   @override
   Widget build(BuildContext context) {
     final heard = record.age < record.heardWindow && record.smoothRssi != null;
     final rssi = record.smoothRssi;
     final f = heard ? rssiFraction(rssi!) : 0.0;
-    final now = record.medianRssi(const Duration(seconds: 2));
-    final before = _medianBetween(record, 6, 3);
+    // With frequent packets (search mode) a second of them is enough to tell
+    // warmer from colder; sparse ones need longer windows.
+    final fast = record.fast;
+    final now = record.medianRssi(fast ? fastWindow : const Duration(seconds: 2));
+    final before = fast
+        ? _medianBetween(record, const Duration(milliseconds: 3000), const Duration(milliseconds: 1500))
+        : _medianBetween(record, const Duration(seconds: 6), const Duration(seconds: 3));
     String trend = '';
     if (heard && now != null && before != null) {
       final d = now - before;
@@ -481,6 +634,12 @@ class _HotCold extends StatelessWidget {
           Text(heard ? trend : 'нет сигнала ${formatAge(record.age)}',
               style: Theme.of(context).textTheme.titleMedium),
           SwitchListTile(
+            title: const Text('Быстрый поиск'),
+            subtitle: Text(searchText),
+            value: search,
+            onChanged: onSearch,
+          ),
+          SwitchListTile(
             title: const Text('Звук как у металлоискателя'),
             value: sound,
             onChanged: onSound,
@@ -490,12 +649,10 @@ class _HotCold extends StatelessWidget {
     );
   }
 
-  double? _medianBetween(BeaconRecord r, int fromS, int toS) {
+  double? _medianBetween(BeaconRecord r, Duration from, Duration to) {
     final now = DateTime.now();
     final v = r.history
-        .where((p) =>
-            p.time.isAfter(now.subtract(Duration(seconds: fromS))) &&
-            p.time.isBefore(now.subtract(Duration(seconds: toS))))
+        .where((p) => p.time.isAfter(now.subtract(from)) && p.time.isBefore(now.subtract(to)))
         .map((p) => p.rssi)
         .toList()
       ..sort();

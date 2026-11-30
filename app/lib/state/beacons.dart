@@ -16,6 +16,27 @@ class RssiPoint {
   final bool coded;
 }
 
+/// In search mode (docs/protocol.md, SEARCH) packets come about ten times a
+/// second: with at least [fastPackets] in the last [fastWindow] the reading is
+/// their median, which follows the phone within a second.
+const fastWindow = Duration(seconds: 1);
+const fastPackets = 5;
+
+/// Smoothed RSSI after packet [p], already appended to [history]. Sparse
+/// packets keep the running average: a median of one or two says little.
+double smoothRssiAfter(double? prev, List<RssiPoint> history, RssiPoint p) {
+  final since = p.time.subtract(fastWindow);
+  final v = <int>[];
+  for (var i = history.length - 1; i >= 0 && history[i].time.isAfter(since); i--) {
+    v.add(history[i].rssi);
+  }
+  if (v.length >= fastPackets) {
+    v.sort();
+    return v.length.isOdd ? v[v.length ~/ 2].toDouble() : (v[v.length ~/ 2 - 1] + v[v.length ~/ 2]) / 2;
+  }
+  return prev == null ? p.rssi.toDouble() : prev * 0.7 + p.rssi * 0.3;
+}
+
 class BeaconRecord {
   BeaconRecord(this.id);
   final int id;
@@ -40,6 +61,27 @@ class BeaconRecord {
         _ => const Duration(seconds: 4),
       };
   bool get fresh => age < const Duration(seconds: 15) || age < heardWindow;
+
+  /// Packets arrive often enough for the fast reading (search mode is on and
+  /// the signal is good).
+  bool get fast {
+    final since = DateTime.now().subtract(fastWindow);
+    var n = 0;
+    for (var i = history.length - 1; i >= 0 && history[i].time.isAfter(since); i--) {
+      n++;
+    }
+    return n >= fastPackets;
+  }
+
+  /// Packets a second over the last three seconds, both sets together.
+  double get packetRate {
+    final since = DateTime.now().subtract(const Duration(seconds: 3));
+    var n = 0;
+    for (var i = history.length - 1; i >= 0 && history[i].time.isAfter(since); i--) {
+      n++;
+    }
+    return n / 3;
+  }
 
   /// Median RSSI over the last [window]; null if nothing heard.
   double? medianRssi(Duration window) {
@@ -252,8 +294,9 @@ class BeaconStore extends ChangeNotifier {
       r.oneMPackets++;
       oneMTotal++;
     }
-    r.smoothRssi = r.smoothRssi == null ? p.rssi.toDouble() : r.smoothRssi! * 0.7 + p.rssi * 0.3;
-    r.history.add(RssiPoint(p.time, p.rssi, p.coded));
+    final point = RssiPoint(p.time, p.rssi, p.coded);
+    r.history.add(point);
+    r.smoothRssi = smoothRssiAfter(r.smoothRssi, r.history, point);
     final cut = p.time.subtract(const Duration(minutes: 2));
     while (r.history.isNotEmpty && r.history.first.time.isBefore(cut)) {
       r.history.removeAt(0);

@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:cricket/map/tiles.dart';
 import 'package:cricket/protocol/cricket.dart';
+import 'package:cricket/state/beacons.dart';
 import 'package:cricket/state/locator.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -113,5 +114,46 @@ void main() {
     expect(r.first.count, greaterThan(0));
     expect(lonToTileX(0, 1), 1);
     expect(latToTileY(0.0001, 1), 0);
+  });
+
+  test('SEARCH command: code 0x06 and minutes in one byte', () {
+    expect(Command.search(5), [0x06, 5]);
+    expect(Command.search(0), [0x06, 0]);
+    expect(Command.search(1000), [0x06, 255]);
+  });
+
+  test('RSSI smoothing: median of the last second when packets are frequent', () {
+    final t0 = DateTime(2026, 11, 30, 12);
+    final history = <RssiPoint>[];
+    double? smooth;
+    RssiPoint add(int ms, int rssi) {
+      final p = RssiPoint(t0.add(Duration(milliseconds: ms)), rssi, true);
+      history.add(p);
+      smooth = smoothRssiAfter(smooth, history, p);
+      return p;
+    }
+
+    // Sparse packets (one a second): the running average, slow to follow.
+    add(0, -80);
+    expect(smooth, -80);
+    add(1000, -60);
+    expect(smooth, closeTo(-74, 1e-9));
+    add(2000, -60);
+    expect(smooth, closeTo(-69.8, 1e-9));
+
+    // Search mode, a packet every 100 ms: one outlier does not move the
+    // reading, and a second later the old level is forgotten.
+    for (var i = 0; i < 10; i++) {
+      add(3000 + i * 100, i == 4 ? -95 : -50);
+    }
+    expect(smooth, -50);
+    for (var i = 0; i < 10; i++) {
+      add(4000 + i * 100, -70);
+    }
+    expect(smooth, -70);
+
+    // Packets get sparse again: back to the running average from that level.
+    add(7000, -60);
+    expect(smooth, closeTo(-67, 1e-9));
   });
 }
