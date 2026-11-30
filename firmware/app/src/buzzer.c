@@ -56,7 +56,15 @@ static const struct pattern *patterns[] = {
 	[BUZZ_LOW_BATT] = &p_low_batt, [BUZZ_NO_MSP] = &p_no_msp,
 };
 
+static const char *const names[] = {
+	[BUZZ_OFF] = "off",        [BUZZ_TEST] = "test",     [BUZZ_ACK] = "ack",
+	[BUZZ_CHIRP] = "chirp",    [BUZZ_ALARM] = "alarm",   [BUZZ_BEACON] = "beacon",
+	[BUZZ_FIND] = "find",      [BUZZ_BYE] = "bye",
+	[BUZZ_LOW_BATT] = "low battery", [BUZZ_NO_MSP] = "no MSP",
+};
+
 static const struct pattern *cur;
+static enum buzz_pattern cur_id;
 static uint8_t step;
 static bool tone_on;
 static int64_t find_until_ms;
@@ -82,6 +90,9 @@ static void output(bool on, bool loud, bool with_flash)
 static void stop(void)
 {
 	output(false, false, false);
+	if (cur) {
+		LOG_INF("%s: done", names[cur_id]);
+	}
 	cur = NULL;
 	status_update_flags(0, FLAG_BUZZING);
 }
@@ -136,7 +147,13 @@ void buzzer_play(enum buzz_pattern p, uint8_t duration_s)
 		return;
 	}
 	cur = patterns[p];
+	cur_id = p;
 	step = 0;
+	LOG_INF("%s: %s, %s", names[p], cur->loud && !charging ? "loud" : "quiet",
+		cur->flash ? "with flash" : "no flash");
+	if (p == BUZZ_FIND) {
+		LOG_INF("%s: for %u s", names[p], duration_s);
+	}
 	find_until_ms = k_uptime_get() + duration_s * 1000LL;
 	status_update_flags(FLAG_BUZZING, 0);
 	k_work_reschedule(&work, K_NO_WAIT);

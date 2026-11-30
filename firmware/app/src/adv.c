@@ -128,8 +128,10 @@ static void start(struct adv_set *s)
 		return;
 	}
 	err = bt_le_ext_adv_start(s->adv, BT_LE_EXT_ADV_START_DEFAULT);
-	/* -ENOMEM: every connection is in use, recycled() starts the set later */
-	if (err && err != -EALREADY && err != -ENOMEM) {
+	/* -ENOMEM: every connection object is in use, recycled() starts the set later */
+	if (err == -ENOMEM) {
+		LOG_INF("%s: no free connection, restarts after a disconnect", s->name);
+	} else if (err && err != -EALREADY) {
 		LOG_WRN("%s: start failed (%d)", s->name, err);
 	}
 }

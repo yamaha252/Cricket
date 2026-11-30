@@ -492,7 +492,9 @@ void modes_post(enum mode_event ev, uint8_t arg)
 static void preflight_fn(struct k_work *w)
 {
 	bool low = pre_vin_mv > 0 && pre_vin_mv < PREFLIGHT_LOW_MV;
-	bool no_msp = IS_ENABLED(CONFIG_CRICKET_MSP) && !msp_fresh();
+	/* A board without MSP has nothing to report; the DK simulates the FC's answers */
+	bool no_msp = (IS_ENABLED(CONFIG_CRICKET_MSP) || IS_ENABLED(CONFIG_CRICKET_DK_SIM)) &&
+		      !msp_fresh();
 
 	if (mode != MODE_ON_DRONE || flying() || !config_preflight()) {
 		return;
@@ -574,6 +576,13 @@ static void tick_fn(struct k_work *w)
 			/* flyaway: send the latest GPS fix often */
 			publish();
 			next = K_MSEC(FLYAWAY_REFRESH_MS);
+		} else if (!armed && flew && rxloss_since >= 0) {
+			/* wake up when the link has been lost for the full time, not a tick later */
+			int64_t left = rxloss_since + LINK_LOST_TIME_MS - now;
+
+			if (left > 0 && left < 10 * MSEC_PER_SEC) {
+				next = K_MSEC(left);
+			}
 		}
 		break;
 	case MODE_ESCALATE:

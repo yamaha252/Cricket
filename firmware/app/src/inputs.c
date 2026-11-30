@@ -12,6 +12,11 @@
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
+#ifdef CONFIG_CRICKET_DK_SHELL
+#include <zephyr/shell/shell.h>
+#include <stdlib.h>
+#include <string.h>
+#endif
 
 LOG_MODULE_REGISTER(inputs, LOG_LEVEL_INF);
 
@@ -115,7 +120,9 @@ static const struct gpio_dt_spec chrg = GPIO_DT_SPEC_GET(USER_NODE, chrg_gpios);
 
 #ifdef CONFIG_CRICKET_DK_SIM
 
-static bool sim_armed;
+/* Simulated MSP_STATUS bits (MSP_ARMED, MSP_BEEPER...), set by button 2 or the shell */
+static uint8_t sim_msp;
+static bool sim_msp_silent; /* the FC does not answer MSP (sim msp off) */
 
 #ifndef CONFIG_CRICKET_MSP
 /* Repeat the simulated MSP state every second like msp.c, or modes.c takes it as stale */
@@ -124,35 +131,46 @@ static K_WORK_DELAYABLE_DEFINE(sim_msp_work, sim_msp_fn);
 
 static void sim_msp_fn(struct k_work *w)
 {
-	if (vin_present) {
-		modes_post(EV_MSP, sim_armed ? MSP_ARMED : 0);
+	if (vin_present && !sim_msp_silent) {
+		modes_post(EV_MSP, sim_msp);
 	}
 	k_work_reschedule(&sim_msp_work, K_SECONDS(1));
 }
 #endif
 
+static void sim_set_vin(bool on)
+{
+	vin_present = on;
+	LOG_INF("sim: 5 V %s", on ? "on" : "off");
+	modes_post(on ? EV_VIN_ON : EV_VIN_OFF, 0);
+}
+
+static void sim_set_msp(uint8_t bits)
+{
+	sim_msp = bits;
+	sim_msp_silent = false;
+	LOG_INF("sim: MSP %s, bits 0x%02x%s", bits & MSP_ARMED ? "armed" : "disarmed", bits,
+		vin_present ? "" : " (no 5 V: reported once 5 V is on)");
+	/* A real FC answers MSP only with 5 V present (msp.c is suspended without it) */
+	if (vin_present) {
+		modes_post(EV_MSP, bits);
+	}
+#ifndef CONFIG_CRICKET_MSP
+	k_work_reschedule(&sim_msp_work, K_SECONDS(1));
+#endif
+}
+
 static void sim_vin_changed(struct button *b)
 {
 	if (b->pressed) {
-		vin_present = !vin_present;
-		LOG_INF("sim: 5 V %s", vin_present ? "on" : "off");
-		modes_post(vin_present ? EV_VIN_ON : EV_VIN_OFF, 0);
+		sim_set_vin(!vin_present);
 	}
 }
 
 static void sim_armed_changed(struct button *b)
 {
 	if (b->pressed) {
-		sim_armed = !sim_armed;
-		LOG_INF("sim: MSP %s%s", sim_armed ? "armed" : "disarmed",
-			vin_present ? "" : " (no 5 V: reported once 5 V is on)");
-		/* A real FC answers MSP only with 5 V present (msp.c is suspended without it) */
-		if (vin_present) {
-			modes_post(EV_MSP, sim_armed ? MSP_ARMED : 0);
-		}
-#ifndef CONFIG_CRICKET_MSP
-		k_work_reschedule(&sim_msp_work, K_SECONDS(1));
-#endif
+		sim_set_msp(sim_msp ^ MSP_ARMED);
 	}
 }
 
@@ -169,6 +187,142 @@ static struct button sims[] = {
 	{.spec = GPIO_DT_SPEC_GET(DT_ALIAS(sim_armed), gpios), .changed = sim_armed_changed},
 	{.spec = GPIO_DT_SPEC_GET(DT_ALIAS(sim_impact), gpios), .changed = sim_impact_changed},
 };
+
+#ifdef CONFIG_CRICKET_DK_SHELL
+/*
+ * The same simulation from the UART shell, so tests run without pressing the
+ * DK buttons: sim vin on|off, sim armed on|off, sim msp <bits>|off, sim impact,
+ * sim freefall, sim vibration on|off, sim btn short|hold <s>.
+ */
+static void sim_release_fn(struct k_work *w)
+{
+	user.pressed = false;
+	user_changed(&user);
+}
+
+static K_WORK_DELAYABLE_DEFINE(sim_release_work, sim_release_fn);
+
+static int parse_on_off(const struct shell *sh, const char *arg, bool *on)
+{
+	if (!strcmp(arg, "on") || !strcmp(arg, "1")) {
+		*on = true;
+	} else if (!strcmp(arg, "off") || !strcmp(arg, "0")) {
+		*on = false;
+	} else {
+		shell_error(sh, "expected on or off");
+		return -EINVAL;
+	}
+	return 0;
+}
+
+static int cmd_vin(const struct shell *sh, size_t argc, char **argv)
+{
+	bool on;
+
+	if (parse_on_off(sh, argv[1], &on)) {
+		return -EINVAL;
+	}
+	sim_set_vin(on);
+	return 0;
+}
+
+static int cmd_armed(const struct shell *sh, size_t argc, char **argv)
+{
+	bool on;
+
+	if (parse_on_off(sh, argv[1], &on)) {
+		return -EINVAL;
+	}
+	sim_set_msp(on ? (sim_msp | MSP_ARMED) : (sim_msp & ~MSP_ARMED));
+	return 0;
+}
+
+static int cmd_msp(const struct shell *sh, size_t argc, char **argv)
+{
+	char *end;
+	unsigned long bits;
+
+	if (!strcmp(argv[1], "off")) {
+		/* The FC stops answering: a reboot in flight, or MSP not set up */
+		sim_msp_silent = true;
+		LOG_INF("sim: MSP silent");
+		return 0;
+	}
+	bits = strtoul(argv[1], &end, 0);
+	if (*end || bits > UINT8_MAX) {
+		shell_error(sh, "off, or bits: armed 0x01, beeper 0x02, failsafe 0x04, "
+				"rxloss 0x08, moving 0x10");
+		return -EINVAL;
+	}
+	sim_set_msp(bits);
+	return 0;
+}
+
+static int cmd_impact(const struct shell *sh, size_t argc, char **argv)
+{
+	LOG_INF("sim: impact");
+	modes_post(EV_IMPACT, 0);
+	return 0;
+}
+
+static int cmd_freefall(const struct shell *sh, size_t argc, char **argv)
+{
+	LOG_INF("sim: free fall");
+	modes_post(EV_FREEFALL, 0);
+	return 0;
+}
+
+static int cmd_vibration(const struct shell *sh, size_t argc, char **argv)
+{
+	bool on;
+
+	if (parse_on_off(sh, argv[1], &on)) {
+		return -EINVAL;
+	}
+	LOG_INF("sim: motor vibration %s", on ? "on" : "off");
+	modes_post(EV_VIBRATION, on);
+	return 0;
+}
+
+static int cmd_btn(const struct shell *sh, size_t argc, char **argv)
+{
+	uint32_t ms = 200;
+
+	if (!strcmp(argv[1], "hold") && argc == 3) {
+		char *end;
+		unsigned long s = strtoul(argv[2], &end, 10);
+
+		if (*end || s < 1 || s > 60) {
+			shell_error(sh, "hold: 1...60 seconds");
+			return -EINVAL;
+		}
+		ms = s * 1000;
+	} else if (strcmp(argv[1], "short") || argc != 2) {
+		shell_error(sh, "sim btn short | sim btn hold <seconds>");
+		return -EINVAL;
+	}
+	if (user.pressed) {
+		shell_error(sh, "button already down");
+		return -EBUSY;
+	}
+	LOG_INF("sim: button down for %u ms", ms);
+	user.pressed = true;
+	user_changed(&user);
+	k_work_reschedule(&sim_release_work, K_MSEC(ms));
+	return 0;
+}
+
+SHELL_STATIC_SUBCMD_SET_CREATE(sim_cmds,
+	SHELL_CMD_ARG(vin, NULL, "5 V from the flight controller: on|off", cmd_vin, 2, 0),
+	SHELL_CMD_ARG(armed, NULL, "MSP armed: on|off", cmd_armed, 2, 0),
+	SHELL_CMD_ARG(msp, NULL, "MSP state bits (0x05 = armed + failsafe), or off", cmd_msp, 2, 0),
+	SHELL_CMD_ARG(impact, NULL, "accelerometer impact", cmd_impact, 1, 0),
+	SHELL_CMD_ARG(freefall, NULL, "accelerometer free fall", cmd_freefall, 1, 0),
+	SHELL_CMD_ARG(vibration, NULL, "motor vibration: on|off", cmd_vibration, 2, 0),
+	SHELL_CMD_ARG(btn, NULL, "tag button: short | hold <seconds>", cmd_btn, 2, 1),
+	SHELL_SUBCMD_SET_END);
+SHELL_CMD_REGISTER(sim, &sim_cmds, "Cricket DK input simulation", NULL);
+#endif /* CONFIG_CRICKET_DK_SHELL */
 
 #endif
 

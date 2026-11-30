@@ -9,6 +9,17 @@ config CRICKET_DK_SIM
 	  reported over MSP, button 3 simulates an impact. Only for the
 	  nRF54L15 DK, where the real inputs are absent.
 
+config CRICKET_DK_SHELL
+	bool "Input simulation commands on the UART shell"
+	default y
+	depends on CRICKET_DK_SIM
+	select SHELL
+	help
+	  sim vin|armed|msp|impact|freefall|vibration|btn on the console
+	  UART (src/inputs.c), so tests run without pressing buttons;
+	  firmware/dk-sim.sh sends them. The log then goes through the
+	  shell. release.conf turns it off together with the console.
+
 config CRICKET_MSP
 	bool "MSP link to the flight controller"
 	default $(dt_alias_enabled,msp-uart)
@@ -55,5 +66,15 @@ endmenu
 # The cricket-tag board has no debug UART: log over RTT (release.conf turns it off).
 config USE_SEGGER_RTT
 	default y if BOARD_CRICKET_TAG
+
+# A bare shell for the DK simulation commands: no colours, history or built-ins
+config SHELL_VT100_COLORS
+	default n
+config SHELL_HISTORY
+	default n
+config KERNEL_SHELL
+	default n
+config DEVICE_SHELL
+	default n
 
 source "Kconfig.zephyr"
