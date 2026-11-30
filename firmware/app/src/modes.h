@@ -9,6 +9,7 @@ enum mode_event {
 	EV_BTN_SHORT,
 	EV_BTN_HOLD3,
 	EV_BTN_HOLD8,
+	EV_BTN_HELD, /* arg: seconds the button has been held so far (3 or 8), still down */
 	EV_VIN_ON,
 	EV_VIN_OFF,
 	EV_MSP,      /* arg: MSP_* state bits; on change and every second as a heartbeat */

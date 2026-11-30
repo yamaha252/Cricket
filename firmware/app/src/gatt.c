@@ -69,12 +69,15 @@ static ssize_t write_control(struct bt_conn *conn, const struct bt_gatt_attr *at
 	 */
 	if (bt_conn_get_security(conn) < BT_SECURITY_L2) {
 		if (cmd[0] != CRICKET_CMD_FIND || len != 2 || !alarming()) {
+			LOG_INF("command 0x%02x refused: link not encrypted", cmd[0]);
 			return BT_GATT_ERR(BT_ATT_ERR_INSUFFICIENT_ENCRYPTION);
 		}
+		LOG_INF("FIND %u s from an unbonded phone (alarm)", MIN(cmd[1], OPEN_FIND_MAX_S));
 		modes_post(EV_CMD_FIND, MIN(cmd[1], OPEN_FIND_MAX_S));
 		return len;
 	}
 
+	LOG_INF("command 0x%02x from a bonded phone", cmd[0]);
 	switch (cmd[0]) {
 	case CRICKET_CMD_FIND:
 		if (len != 2) {

@@ -149,9 +149,29 @@ static void restart_fn(struct k_work *w)
 
 static K_WORK_DEFINE(restart_work, restart_fn);
 
+static const char *phy_name(uint8_t phy)
+{
+	return phy == BT_GAP_LE_PHY_CODED ? "Coded" : phy == BT_GAP_LE_PHY_2M ? "2M" : "1M";
+}
+
 static void connected(struct bt_conn *conn, uint8_t err)
 {
+	struct bt_conn_info info;
+
+	if (!err && !bt_conn_get_info(conn, &info)) {
+		LOG_INF("phone connected over %s", phy_name(info.le.phy->rx_phy));
+	}
 	k_work_submit(&restart_work);
+}
+
+static void disconnected(struct bt_conn *conn, uint8_t reason)
+{
+	LOG_INF("phone disconnected (0x%02x)", reason);
+}
+
+static void phy_updated(struct bt_conn *conn, struct bt_conn_le_phy_info *param)
+{
+	LOG_INF("connection PHY now %s", phy_name(param->rx_phy));
 }
 
 static void recycled(void)
@@ -161,7 +181,9 @@ static void recycled(void)
 
 BT_CONN_CB_DEFINE(adv_conn_cb) = {
 	.connected = connected,
+	.disconnected = disconnected,
 	.recycled = recycled,
+	.le_phy_updated = phy_updated,
 };
 
 int adv_init(void)

@@ -34,14 +34,32 @@ struct button {
 
 static bool vin_present;
 
+/* While the button is held, hint at 3 s and 8 s what releasing it now will do */
+static uint8_t hint_s;
+
+static void hold_hint_fn(struct k_work *w);
+static K_WORK_DELAYABLE_DEFINE(hold_hint_work, hold_hint_fn);
+
+static void hold_hint_fn(struct k_work *w)
+{
+	modes_post(EV_BTN_HELD, hint_s);
+	if (hint_s == HOLD_PAIR_MS / 1000) {
+		hint_s = HOLD_SHIP_MS / 1000;
+		k_work_reschedule(&hold_hint_work, K_MSEC(HOLD_SHIP_MS - HOLD_PAIR_MS));
+	}
+}
+
 static void user_changed(struct button *b)
 {
 	int64_t held;
 
 	if (b->pressed) {
 		b->pressed_at = k_uptime_get();
+		hint_s = HOLD_PAIR_MS / 1000;
+		k_work_reschedule(&hold_hint_work, K_MSEC(HOLD_PAIR_MS));
 		return;
 	}
+	k_work_cancel_delayable(&hold_hint_work);
 	if (b->boot_hold) {
 		b->boot_hold = false;
 		return;
@@ -126,8 +144,12 @@ static void sim_armed_changed(struct button *b)
 {
 	if (b->pressed) {
 		sim_armed = !sim_armed;
-		LOG_INF("sim: MSP %s", sim_armed ? "armed" : "disarmed");
-		modes_post(EV_MSP, sim_armed ? MSP_ARMED : 0);
+		LOG_INF("sim: MSP %s%s", sim_armed ? "armed" : "disarmed",
+			vin_present ? "" : " (no 5 V: reported once 5 V is on)");
+		/* A real FC answers MSP only with 5 V present (msp.c is suspended without it) */
+		if (vin_present) {
+			modes_post(EV_MSP, sim_armed ? MSP_ARMED : 0);
+		}
 #ifndef CONFIG_CRICKET_MSP
 		k_work_reschedule(&sim_msp_work, K_SECONDS(1));
 #endif

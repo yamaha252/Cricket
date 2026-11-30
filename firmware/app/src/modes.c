@@ -356,6 +356,13 @@ static void handle(enum mode_event ev, uint8_t arg)
 			buzzer_play(BUZZ_TEST, 0);
 		}
 		break;
+	case EV_BTN_HELD:
+		/* One blink: releasing now opens pairing (3 s) or stores the tag (8 s).
+		 * Not over an alarm, and no 8-s hint while 5 V would refuse SHIP. */
+		if (!alarming() && !(arg >= 8 && inputs_vin_present())) {
+			buzzer_play(BUZZ_TEST, 0);
+		}
+		break;
 	case EV_BTN_HOLD3:
 		pair_open();
 		buzzer_play(BUZZ_ACK, 0);
