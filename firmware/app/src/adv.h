@@ -16,3 +16,12 @@ void adv_refresh(void);
 /* Re-read config.c settings (TX power, name, intervals) and restart the sets. */
 void adv_reload(void);
 void adv_stop_all(void);
+/*
+ * Search mode: someone is walking towards the beacon with a phone. Every set
+ * that is on advertises every ADV_SEARCH_INTERVAL_MS for the given time
+ * (at most ADV_SEARCH_MAX_S; 0 ends it), so the phone's signal reading follows
+ * its movement. Ends when the radio goes quiet for a flight.
+ */
+#define ADV_SEARCH_INTERVAL_MS 100
+#define ADV_SEARCH_MAX_S       (10 * 60)
+void adv_search(uint16_t seconds);

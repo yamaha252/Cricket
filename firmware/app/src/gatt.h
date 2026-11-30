@@ -7,5 +7,6 @@
 #define CRICKET_CMD_DFU     0x03
 #define CRICKET_CMD_FORGET  0x04
 #define CRICKET_CMD_DEFAULTS 0x05
+#define CRICKET_CMD_SEARCH  0x06
 
 void gatt_notify_status(void);

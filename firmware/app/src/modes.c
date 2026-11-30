@@ -461,6 +461,9 @@ static void handle(enum mode_event ev, uint8_t arg)
 			buzzer_play(BUZZ_FIND, arg);
 		}
 		break;
+	case EV_CMD_SEARCH:
+		adv_search(arg * 60U); /* ignored while the radio is quiet in flight */
+		break;
 	}
 	publish();
 }

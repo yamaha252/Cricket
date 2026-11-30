@@ -46,6 +46,10 @@ static struct bt_data sd[1]; /* device name, set from the app (config.c) */
 
 static enum cricket_mode cur_mode = MODE_STANDBY;
 static bool cur_quiet;
+static bool searching; /* adv_search() */
+
+static void search_end_fn(struct k_work *w);
+static K_WORK_DELAYABLE_DEFINE(search_end_work, search_end_fn);
 
 #define ADV_INTERVAL_MAX 0x4000 /* 10.24 s in 0.625 ms units; the host refuses more */
 
@@ -53,10 +57,14 @@ static bool cur_quiet;
 static uint16_t interval_for(const struct cricket_cfg *c, int set, enum cricket_mode mode,
 			     bool quiet)
 {
+	uint16_t ms;
+
 	if (mode >= CFG_MODES || (mode == MODE_ON_DRONE && quiet)) {
 		return 0;
 	}
-	return c->interval_ms[mode][set];
+	ms = c->interval_ms[mode][set];
+	/* a set switched off in the settings stays off */
+	return ms && searching ? MIN(ms, ADV_SEARCH_INTERVAL_MS) : ms;
 }
 
 static struct bt_le_adv_param param_for(const struct adv_set *s, uint16_t ms)
@@ -231,6 +239,11 @@ void adv_apply(enum cricket_mode mode, bool quiet)
 	 */
 	if (mode == MODE_ON_DRONE && quiet) {
 		bt_conn_foreach(BT_CONN_TYPE_LE, disconnect, NULL);
+		if (searching) {
+			searching = false; /* must not come back by itself after the landing */
+			k_work_cancel_delayable(&search_end_work);
+			LOG_INF("search mode off: flying");
+		}
 	}
 
 	for (int i = 0; i < SET_COUNT; i++) {
@@ -284,8 +297,37 @@ void adv_reload(void)
 	adv_apply(cur_mode, cur_quiet);
 }
 
+static void search_end_fn(struct k_work *w)
+{
+	if (!searching) {
+		return;
+	}
+	searching = false;
+	LOG_INF("search mode off");
+	adv_apply(cur_mode, cur_quiet);
+}
+
+void adv_search(uint16_t seconds)
+{
+	if (cur_mode == MODE_SHIP || (cur_mode == MODE_ON_DRONE && cur_quiet)) {
+		return;
+	}
+	if (!seconds) {
+		k_work_cancel_delayable(&search_end_work);
+		search_end_fn(NULL);
+		return;
+	}
+	seconds = MIN(seconds, ADV_SEARCH_MAX_S);
+	searching = true;
+	k_work_reschedule(&search_end_work, K_SECONDS(seconds));
+	LOG_INF("search mode: every %u ms for %u s", ADV_SEARCH_INTERVAL_MS, seconds);
+	adv_apply(cur_mode, cur_quiet);
+}
+
 void adv_stop_all(void)
 {
+	searching = false;
+	k_work_cancel_delayable(&search_end_work);
 	for (int i = 0; i < SET_COUNT; i++) {
 		bt_le_ext_adv_stop(sets[i].adv);
 		sets[i].interval_ms = 0;

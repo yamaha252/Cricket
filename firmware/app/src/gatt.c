@@ -62,18 +62,25 @@ static ssize_t write_control(struct bt_conn *conn, const struct bt_gatt_attr *at
 	}
 
 	/*
-	 * Commands need a bonded (encrypted) link, except FIND while the beacon is
-	 * in ESCALATE, ALARM or BEACON: a helper's phone may make a crashed drone
-	 * beep. The error makes Android offer pairing, which pair.c accepts only
-	 * inside the pairing window.
+	 * Commands need a bonded (encrypted) link, except FIND and SEARCH while the
+	 * beacon is in ESCALATE, ALARM or BEACON: a helper's phone may make a
+	 * crashed drone beep and advertise often. The error makes Android offer
+	 * pairing, which pair.c accepts only inside the pairing window.
 	 */
 	if (bt_conn_get_security(conn) < BT_SECURITY_L2) {
-		if (cmd[0] != CRICKET_CMD_FIND || len != 2 || !alarming()) {
+		if (len != 2 || !alarming() ||
+		    (cmd[0] != CRICKET_CMD_FIND && cmd[0] != CRICKET_CMD_SEARCH)) {
 			LOG_INF("command 0x%02x refused: link not encrypted", cmd[0]);
 			return BT_GATT_ERR(BT_ATT_ERR_INSUFFICIENT_ENCRYPTION);
 		}
-		LOG_INF("FIND %u s from an unbonded phone (alarm)", MIN(cmd[1], OPEN_FIND_MAX_S));
-		modes_post(EV_CMD_FIND, MIN(cmd[1], OPEN_FIND_MAX_S));
+		if (cmd[0] == CRICKET_CMD_SEARCH) {
+			LOG_INF("SEARCH %u min from an unbonded phone (alarm)", cmd[1]);
+			modes_post(EV_CMD_SEARCH, cmd[1]);
+		} else {
+			LOG_INF("FIND %u s from an unbonded phone (alarm)",
+				MIN(cmd[1], OPEN_FIND_MAX_S));
+			modes_post(EV_CMD_FIND, MIN(cmd[1], OPEN_FIND_MAX_S));
+		}
 		return len;
 	}
 
@@ -87,6 +94,12 @@ static ssize_t write_control(struct bt_conn *conn, const struct bt_gatt_attr *at
 		break;
 	case CRICKET_CMD_SILENCE:
 		modes_post(EV_CMD_SILENCE, 0);
+		break;
+	case CRICKET_CMD_SEARCH:
+		if (len != 2) {
+			return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
+		}
+		modes_post(EV_CMD_SEARCH, cmd[1]);
 		break;
 	case CRICKET_CMD_DFU:
 		modes_post(EV_DFU, 0);
