@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:latlong2/latlong.dart';
@@ -48,7 +49,7 @@ class _BeaconPageState extends State<BeaconPage> {
   void _tick() {
     if (!_sound || !mounted) return;
     final r = Services.of(context).beacons.beacons[widget.id];
-    if (r == null || r.age > const Duration(seconds: 4) || r.smoothRssi == null) return;
+    if (r == null || r.age > r.heardWindow || r.smoothRssi == null) return;
     final f = rssiFraction(r.smoothRssi!);
     final period = Duration(milliseconds: (1500 - 1400 * f).round());
     if (DateTime.now().difference(_lastBeep) >= period) {
@@ -82,15 +83,27 @@ class _BeaconPageState extends State<BeaconPage> {
       if (mounted) showSnack(context, e.message ?? e.code);
     } on BleException catch (e) {
       _connected = null;
-      if (mounted) showSnack(context, '$e');
-    } finally {
-      if (mounted) {
-        setState(() => _busy = false);
-      } else {
-        // The page was closed while the link was being opened: dispose() did
-        // not know about it yet.
-        Ble.instance.disconnect();
+      var msg = '$e';
+      if (e.message == 'Disconnected') {
+        // The beacon drops a phone that tries to pair outside the pairing
+        // window (a command needing encryption makes Android try).
+        // iOS never tells an app whether it is bonded, so no hint there.
+        final unbonded = defaultTargetPlatform == TargetPlatform.android &&
+            await Ble.instance.bondState(r.address) != 'bonded';
+        msg = unbonded
+            ? 'Телефон не привязан: удержите кнопку маячка 3 с и нажмите «Привязать»'
+            : 'Связь с маячком прервалась';
       }
+      if (mounted) showSnack(context, msg);
+    } finally {
+      // Drop the link after every action: while a GATT connection is open the
+      // Pixel delivers no scan results, so the RSSI dial and the bearing
+      // would freeze for as long as the page stayed open (DK test 2026-11-30).
+      if (_connected != null || !mounted) {
+        _connected = null;
+        await Ble.instance.disconnect();
+      }
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -118,12 +131,18 @@ class _BeaconPageState extends State<BeaconPage> {
     if (r == null) return;
     await _withLink(() async {
       if (await Ble.instance.bondState(r.address) != 'bonded') {
-        final bonded = Ble.instance.connStream
-            .where((e) => e['event'] == 'bond' && e['address'] == r.address)
-            .firstWhere((e) => e['bond'] != 'bonding')
-            .timeout(const Duration(seconds: 40));
+        // The bond broadcast did not reach the app on a Pixel 7 Pro (DK test
+        // 2026-11-30) although Android had bonded: poll the bond state too.
+        var settled = false;
+        final bonded = Future.any<Map>([
+          Ble.instance.connStream
+              .where((e) => e['event'] == 'bond' && e['address'] == r.address)
+              .firstWhere((e) => e['bond'] != 'bonding'),
+          _pollBond(r.address, () => settled),
+        ]).timeout(const Duration(seconds: 40)).whenComplete(() => settled = true);
         bonded.ignore(); // errors are handled by the await below
         if (!await Ble.instance.createBond(r.address)) {
+          settled = true;
           throw BleException('Телефон не начал привязку');
         }
         final e = await bonded;
@@ -140,6 +159,25 @@ class _BeaconPageState extends State<BeaconPage> {
           widget.id, label == null || label.isEmpty ? store.labelOf(widget.id) : label);
       if (mounted) showSnack(context, 'Маячок привязан');
     });
+  }
+
+  /// Completes like a bond event once Android reports the bond as made, or as
+  /// gone again after it was in progress (pairing refused or cancelled).
+  /// Stops polling once [settled] says the answer came another way.
+  Future<Map> _pollBond(String address, bool Function() settled) async {
+    var started = false;
+    for (var i = 0; i < 80 && mounted && !settled(); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      if (settled()) break;
+      final s = await Ble.instance.bondState(address);
+      if (s == 'bonded') return {'bond': s};
+      if (s == 'bonding') {
+        started = true;
+      } else if (started) {
+        return {'bond': s};
+      }
+    }
+    return Completer<Map>().future; // leave it to the timeout
   }
 
   Future<String?> _askLabel(String initial) {
@@ -404,7 +442,7 @@ class _HotCold extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final heard = record.age < const Duration(seconds: 4) && record.smoothRssi != null;
+    final heard = record.age < record.heardWindow && record.smoothRssi != null;
     final rssi = record.smoothRssi;
     final f = heard ? rssiFraction(rssi!) : 0.0;
     final now = record.medianRssi(const Duration(seconds: 2));

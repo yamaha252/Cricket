@@ -29,7 +29,17 @@ class BeaconRecord {
   final List<RssiPoint> history = [];
 
   Duration get age => DateTime.now().difference(lastSeen);
-  bool get fresh => age < const Duration(seconds: 15);
+
+  /// Silence after which the beacon counts as not heard: about two default
+  /// advertising intervals of its mode (STANDBY 5 s, LOW_BAT 10 s), never
+  /// under 4 s, so the dial does not show «нет сигнала» between packets.
+  Duration get heardWindow => switch (status.mode) {
+        BeaconMode.standby => const Duration(seconds: 12),
+        BeaconMode.lowBat => const Duration(seconds: 22),
+        BeaconMode.beacon => const Duration(seconds: 6),
+        _ => const Duration(seconds: 4),
+      };
+  bool get fresh => age < const Duration(seconds: 15) || age < heardWindow;
 
   /// Median RSSI over the last [window]; null if nothing heard.
   double? medianRssi(Duration window) {
@@ -231,7 +241,9 @@ class BeaconStore extends ChangeNotifier {
     if (p.name != null && p.name!.isNotEmpty) r.name = p.name;
     // After a pause the old average says nothing about where the phone is
     // now: start over instead of dragging it along.
-    if (p.time.difference(r.lastSeen) > const Duration(seconds: 6)) r.smoothRssi = null;
+    if (p.time.difference(r.lastSeen) > r.heardWindow + const Duration(seconds: 2)) {
+      r.smoothRssi = null;
+    }
     r.lastSeen = p.time;
     if (p.coded) {
       r.codedPackets++;

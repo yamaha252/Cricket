@@ -50,6 +50,7 @@ class CricketBle(private val activity: Activity, messenger: BinaryMessenger) :
         const val PERMISSION_REQUEST = 0xC1
         const val COMPANY_ID = 0xFFFF
         const val PROTOCOL_VERSION: Byte = 2
+        const val SCAN_REFRESH_MS = 270_000L // under the 5-min limit of a filtered scan
         val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
     }
 
@@ -92,6 +93,7 @@ class CricketBle(private val activity: Activity, messenger: BinaryMessenger) :
                         intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
                     else @Suppress("DEPRECATION") intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
                     val state = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_NONE)
+                    android.util.Log.i("CricketBle", "bond ${dev?.address}: ${bondName(state)}")
                     emitConn(mapOf("event" to "bond", "address" to dev?.address, "bond" to bondName(state)))
                 }
                 BluetoothAdapter.ACTION_STATE_CHANGED -> {
@@ -118,8 +120,11 @@ class CricketBle(private val activity: Activity, messenger: BinaryMessenger) :
             addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
         }
         if (Build.VERSION.SDK_INT >= 33) {
-            // System broadcasts are still delivered; other apps cannot fake them.
-            ctx.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            // Both actions are protected broadcasts, so no other app can send them.
+            // They come from the Bluetooth process, not from the system server, and
+            // a RECEIVER_NOT_EXPORTED receiver never got them on a Pixel 7 Pro
+            // (bond and adapter state events were lost, DK test 2026-11-30).
+            ctx.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
         } else {
             ctx.registerReceiver(receiver, filter)
         }
@@ -225,9 +230,20 @@ class CricketBle(private val activity: Activity, messenger: BinaryMessenger) :
         main.post { scanSink?.success(m) }
     }
 
+    // Android applies a 5-min timeout to a filtered LOW_LATENCY scan ("Apply scan
+    // timeout (PT5M)") and then downgrades it to LOW_POWER, ~10 % of the time
+    // listening ("Moving filtered scan to downgraded scan", Pixel 7 Pro, DK test
+    // 2026-11-30). A search takes longer, so the scan is restarted before that,
+    // which starts the timeout again.
+    private var scanFiltered = true
+    private val scanRefresh = Runnable { if (scanning) startScan(scanFiltered) }
+
     private fun startScan(filtered: Boolean): Boolean {
         val scanner = adapter?.bluetoothLeScanner ?: return false
         if (scanning) scanner.stopScan(scanCb)
+        scanFiltered = filtered
+        main.removeCallbacks(scanRefresh)
+        main.postDelayed(scanRefresh, SCAN_REFRESH_MS)
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .setLegacy(false)
@@ -245,6 +261,7 @@ class CricketBle(private val activity: Activity, messenger: BinaryMessenger) :
     }
 
     private fun stopScan() {
+        main.removeCallbacks(scanRefresh)
         if (!scanning) return
         scanning = false
         try { adapter?.bluetoothLeScanner?.stopScan(scanCb) } catch (_: Exception) {}
