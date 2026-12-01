@@ -162,7 +162,12 @@ final class CricketBle: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
       read(args["uuid"] as? String ?? "", result)
     case "write":
       let value = (args["value"] as? FlutterStandardTypedData)?.data ?? Data()
-      write(args["uuid"] as? String ?? "", value, result)
+      write(args["uuid"] as? String ?? "", value, args["noResponse"] as? Bool ?? false, result)
+    case "mtu":
+      // what one write command may carry, plus the three bytes of its ATT header
+      result((peripheral?.maximumWriteValueLength(for: .withoutResponse) ?? 20) + 3)
+    case "fastLink":
+      result(false) // iOS chooses the connection interval itself
     case "notify":
       setNotify(args["uuid"] as? String ?? "", result)
     case "createBond":
@@ -427,8 +432,14 @@ final class CricketBle: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
     p.readValue(for: c)
   }
 
-  private func write(_ uuid: String, _ value: Data, _ result: @escaping FlutterResult) {
+  private func write(_ uuid: String, _ value: Data, _ noResponse: Bool, _ result: @escaping FlutterResult) {
     guard let c = characteristic(uuid) else { return noChar(uuid, result) }
+    if noResponse {
+      // A write command has no answer (SMP packets of the firmware update).
+      guard let p = peripheral, p.state == .connected, pending == nil else { return result(0x101) }
+      p.writeValue(value, for: c, type: .withoutResponse)
+      return result(0)
+    }
     guard let p = beginOp("write", c, result) else { return }
     p.writeValue(value, for: c, type: .withResponse)
   }

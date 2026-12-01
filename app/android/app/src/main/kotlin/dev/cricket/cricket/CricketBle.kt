@@ -65,6 +65,7 @@ class CricketBle(private val activity: Activity, messenger: BinaryMessenger) :
     private var scanning = false
 
     private var gatt: BluetoothGatt? = null
+    private var mtu = 23 // ATT MTU of the open link
     private var pending: MethodChannel.Result? = null
     private var tone: ToneGenerator? = null
     private var permissionResult: MethodChannel.Result? = null
@@ -208,7 +209,22 @@ class CricketBle(private val activity: Activity, messenger: BinaryMessenger) :
                 "connect" -> connect(call.argument<String>("address")!!, result)
                 "disconnect" -> { gatt?.disconnect(); result.success(null) }
                 "read" -> read(call.argument<String>("uuid")!!, result)
-                "write" -> write(call.argument<String>("uuid")!!, call.argument<ByteArray>("value")!!, result)
+                "write" -> write(call.argument<String>("uuid")!!, call.argument<ByteArray>("value")!!,
+                    call.argument<Boolean>("noResponse") == true, result)
+                "mtu" -> result.success(mtu)
+                "fastLink" -> {
+                    val on = call.argument<Boolean>("on") == true
+                    // A link made on the Coded set carries 125 kbit/s, four times
+                    // slower than 1M: ask for a fast PHY while a lot of data goes.
+                    // The phone is next to the beacon then, range does not matter.
+                    if (on) {
+                        val fast = BluetoothDevice.PHY_LE_2M_MASK or BluetoothDevice.PHY_LE_1M_MASK
+                        gatt?.setPreferredPhy(fast, fast, BluetoothDevice.PHY_OPTION_NO_PREFERRED)
+                    }
+                    result.success(gatt?.requestConnectionPriority(
+                        if (on) BluetoothGatt.CONNECTION_PRIORITY_HIGH
+                        else BluetoothGatt.CONNECTION_PRIORITY_BALANCED) == true)
+                }
                 "notify" -> setNotify(call.argument<String>("uuid")!!, result)
                 "createBond" -> result.success(adapter?.getRemoteDevice(call.argument<String>("address")!!)?.createBond() ?: false)
                 "bondState" -> {
@@ -346,15 +362,18 @@ class CricketBle(private val activity: Activity, messenger: BinaryMessenger) :
         if (gatt?.readCharacteristic(c) != true) takePending()?.error("failed", "readCharacteristic refused", null)
     }
 
-    private fun write(uuid: String, value: ByteArray, result: MethodChannel.Result) {
+    /** [noResponse]: a write command (SMP packets of the firmware update); Android still reports when it is sent. */
+    private fun write(uuid: String, value: ByteArray, noResponse: Boolean, result: MethodChannel.Result) {
         val c = characteristic(uuid) ?: return result.error("no_char", "No characteristic $uuid", null)
         if (!beginOp(result)) return
+        val type = if (noResponse) BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+                   else BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
         val ok = if (Build.VERSION.SDK_INT >= 33) {
-            gatt?.writeCharacteristic(c, value, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothGatt.GATT_SUCCESS
+            gatt?.writeCharacteristic(c, value, type) == BluetoothGatt.GATT_SUCCESS
         } else {
             @Suppress("DEPRECATION")
             run {
-                c.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                c.writeType = type
                 c.value = value
                 gatt?.writeCharacteristic(c) == true
             }
@@ -385,7 +404,9 @@ class CricketBle(private val activity: Activity, messenger: BinaryMessenger) :
                 when (newState) {
                     BluetoothProfile.STATE_CONNECTED -> {
                         emitConn(mapOf("event" to "state", "state" to "connected", "address" to g.device.address))
-                        if (!g.requestMtu(185)) g.discoverServices()
+                        mtu = 23
+                        // 498 is what the beacon takes (CONFIG_BT_L2CAP_TX_MTU): the firmware update needs it
+                        if (!g.requestMtu(498)) g.discoverServices()
                     }
                     BluetoothProfile.STATE_DISCONNECTED -> {
                         takePending()?.error("disconnected", "Disconnected", status)
@@ -399,7 +420,11 @@ class CricketBle(private val activity: Activity, messenger: BinaryMessenger) :
         }
 
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
-            main.post { if (g == gatt) g.discoverServices() }
+            main.post {
+                if (g != gatt) return@post
+                if (status == BluetoothGatt.GATT_SUCCESS) this@CricketBle.mtu = mtu
+                g.discoverServices()
+            }
         }
 
         override fun onPhyUpdate(g: BluetoothGatt, txPhy: Int, rxPhy: Int, status: Int) {

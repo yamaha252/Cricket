@@ -218,9 +218,17 @@ class Ble {
         return r['value'] as Uint8List;
       });
 
-  /// Returns the GATT status (0 = success).
-  Future<int> write(String uuid, Uint8List value) =>
-      _serial(() => _call<int>('write', {'uuid': uuid, 'value': value}));
+  /// Returns the GATT status (0 = success). [noResponse]: a write command,
+  /// which the beacon does not acknowledge (SMP packets).
+  Future<int> write(String uuid, Uint8List value, {bool noResponse = false}) =>
+      _serial(() => _call<int>('write', {'uuid': uuid, 'value': value, 'noResponse': noResponse}));
+
+  /// ATT MTU of the open link: a write carries up to MTU − 3 bytes.
+  Future<int> mtu() async => await _m.invokeMethod<int>('mtu') ?? 23;
+
+  /// Asks for a short connection interval while a lot of data is sent
+  /// (Android; iOS picks the interval itself).
+  Future<void> fastLink(bool on) => _m.invokeMethod('fastLink', {'on': on}).catchError((_) {});
 
   Future<int> enableNotify(String uuid) => _serial(() => _call<int>('notify', {'uuid': uuid}));
 

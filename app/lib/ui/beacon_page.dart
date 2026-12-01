@@ -15,6 +15,7 @@ import '../state/beacons.dart';
 import '../state/nav.dart';
 import 'beacon_settings_page.dart';
 import 'beacons_page.dart';
+import 'dfu_page.dart';
 import 'setup_page.dart';
 import 'signals_page.dart';
 import 'widgets.dart';
@@ -697,6 +698,24 @@ class _BeaconPageState extends State<BeaconPage> {
             const Divider(),
             Text('Обслуживание', style: Theme.of(context).textTheme.titleSmall),
             Wrap(spacing: 8, children: [
+              TextButton(
+                onPressed: b
+                    ? null
+                    : () async {
+                        // The update page opens its own link.
+                        if (_connected != null) {
+                          await Ble.instance.disconnect();
+                          _connected = null;
+                        }
+                        if (!mounted) return;
+                        _searchHold = true;
+                        await Navigator.of(context)
+                            .push(MaterialPageRoute(builder: (_) => DfuPage(id: r.id)));
+                        _searchHold = false;
+                        _searchTried = _never;
+                      },
+                child: const Text('Обновить прошивку'),
+              ),
               TextButton(
                   onPressed: b ? null : () => _command(Command.dfu(), 'Окно обновления открыто на 5 мин'),
                   child: const Text('Окно DFU')),
