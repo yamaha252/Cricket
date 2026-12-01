@@ -78,4 +78,12 @@ config KERNEL_SHELL
 config DEVICE_SHELL
 	default n
 
+# Firmware version, and after "+" the board the image is built for: the app
+# reads both from the image header and refuses a file for another board
+# (firmware/README.md, «Обновление прошивки»). Raise the version in every line.
+# Board codes: 1 - cricket-tag rev A, 100 - nRF54L15 DK.
+config MCUBOOT_IMGTOOL_SIGN_VERSION
+	default "0.1.0+100" if BOARD_NRF54L15DK
+	default "0.1.0+1" if BOARD_CRICKET_TAG
+
 source "Kconfig.zephyr"
