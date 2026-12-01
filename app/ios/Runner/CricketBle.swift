@@ -134,6 +134,19 @@ final class CricketBle: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate
         UIApplication.shared.open(url)
       }
       result(nil)
+    case "openMap":
+      let lat = args["lat"] as? Double ?? 0, lon = args["lon"] as? Double ?? 0
+      var c = URLComponents(string: "https://maps.apple.com/")!
+      c.queryItems = [
+        // fixed decimals: a plain Double prints 5.1e-04 near the equator or Greenwich
+        URLQueryItem(name: "ll", value: String(format: "%.7f,%.7f", lat, lon)),
+        URLQueryItem(name: "q", value: args["label"] as? String ?? "Cricket"),
+      ]
+      if let url = c.url {
+        UIApplication.shared.open(url) { ok in result(ok) }
+      } else {
+        result(false)
+      }
     case "startScan":
       result(startScan(filtered: args["filtered"] as? Bool ?? true))
     case "stopScan":

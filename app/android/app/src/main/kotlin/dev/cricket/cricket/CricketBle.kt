@@ -155,6 +155,19 @@ class CricketBle(private val activity: Activity, messenger: BinaryMessenger) :
                         Uri.fromParts("package", activity.packageName, null)))
                     result.success(null)
                 }
+                "openMap" -> {
+                    // The point in whatever maps app the phone has (walking or driving there)
+                    // fixed decimals: a plain Double prints 5.1E-4 near the equator or Greenwich
+                    val lat = String.format(java.util.Locale.US, "%.7f", call.argument<Double>("lat")!!)
+                    val lon = String.format(java.util.Locale.US, "%.7f", call.argument<Double>("lon")!!)
+                    val label = Uri.encode(call.argument<String>("label") ?: "Cricket")
+                    result.success(try {
+                        activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("geo:$lat,$lon?q=$lat,$lon($label)")))
+                        true
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        false
+                    })
+                }
                 "requestEnable" -> {
                     activity.startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
                     result.success(null)

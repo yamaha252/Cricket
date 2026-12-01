@@ -108,6 +108,15 @@ class Ble {
       await _m.invokeMethod<bool>('requestPermissions') ?? false;
   Future<void> openAppSettings() => _m.invokeMethod('openAppSettings');
   Future<void> requestEnable() => _m.invokeMethod('requestEnable');
+
+  /// Opens the point in the phone's maps app; false when there is none.
+  Future<bool> openMap(double lat, double lon, String label) async {
+    try {
+      return await _m.invokeMethod<bool>('openMap', {'lat': lat, 'lon': lon, 'label': label}) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
   Future<bool> startScan({bool filtered = true}) async =>
       await _m.invokeMethod<bool>('startScan', {'filtered': filtered}) ?? false;
   Future<void> stopScan() => _m.invokeMethod('stopScan');

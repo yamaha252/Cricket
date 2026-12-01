@@ -56,6 +56,12 @@ class Services extends InheritedWidget {
   factory Services.create() {
     final beacons = BeaconStore();
     final position = PositionService();
+    beacons.phoneFix = () {
+      final p = position.last, t = position.lastTime;
+      if (p == null || t == null || p.accuracy > 50) return null;
+      if (DateTime.now().difference(t) > const Duration(seconds: 10)) return null;
+      return (lat: p.latitude, lon: p.longitude, accuracyM: p.accuracy);
+    };
     return Services._(
       beacons: beacons,
       position: position,
@@ -147,9 +153,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       // bring the dialog straight back. The banner button asks again.
       s.beacons.start(request: false);
       s.position.start(request: false);
-    } else if (state == AppLifecycleState.paused && !s.locator.recording) {
+    } else if (state == AppLifecycleState.paused) {
+      s.beacons.flush(); // the app may be killed in the background
       // Keep scanning in the background only while a track is being recorded.
-      s.beacons.stop();
+      if (!s.locator.recording) s.beacons.stop();
     }
   }
 

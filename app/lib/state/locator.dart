@@ -153,6 +153,17 @@ class LocatorService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// The beacon was taken off the list: its track and estimate go with it.
+  void drop(int id) {
+    samples.remove(id);
+    if (target == id) {
+      target = null;
+      recording = false;
+      result = null;
+    }
+    notifyListeners();
+  }
+
   void _onPosition() {
     if (!recording || target == null) return;
     final pos = position.last;

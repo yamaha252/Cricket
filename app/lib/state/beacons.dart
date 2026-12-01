@@ -50,13 +50,69 @@ enum Reach {
   silent,
 }
 
+/// Phone position good enough to remember where a beacon was heard.
+typedef PhoneFix = ({double lat, double lon, double accuracyM});
+
 class BeaconRecord {
   BeaconRecord(this.id);
   final int id;
   late CricketStatus status;
+
+  /// The payload [status] was parsed from: kept to restore the record after
+  /// the app is restarted.
+  Uint8List raw = Uint8List(0);
   String address = '';
   String? name;
   DateTime lastSeen = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// Heard in this run of the app. A record restored from the saved list is
+  /// not, however recent its [lastSeen].
+  bool live = false;
+
+  /// Where the phone was when the beacon was last heard, and how strong.
+  PhoneFix? heardAt;
+  int? heardRssi;
+
+  /// Saved form: what is needed to show the beacon and walk to it after a
+  /// restart. Signal history is not kept.
+  Map<String, dynamic> toJson() => {
+        'st': base64Encode(raw),
+        'addr': address,
+        if (name != null) 'name': name,
+        't': lastSeen.millisecondsSinceEpoch,
+        if (heardAt != null) ...{
+          'lat': heardAt!.lat,
+          'lon': heardAt!.lon,
+          'acc': heardAt!.accuracyM,
+          'rssi': heardRssi,
+        },
+      };
+
+  /// Null when the saved payload is from another protocol layout.
+  static BeaconRecord? fromJson(Map j) {
+    final raw = base64Decode(j['st'] as String);
+    final st = CricketStatus.parse(raw);
+    if (st == null) return null;
+    final r = BeaconRecord(st.id)
+      ..status = st
+      ..raw = raw
+      ..address = j['addr'] as String? ?? ''
+      ..name = j['name'] as String?
+      ..lastSeen = DateTime.fromMillisecondsSinceEpoch(j['t'] as int);
+    if (j['lat'] != null) {
+      r.heardAt = (
+        lat: (j['lat'] as num).toDouble(),
+        lon: (j['lon'] as num).toDouble(),
+        accuracyM: (j['acc'] as num?)?.toDouble() ?? 0,
+      );
+      r.heardRssi = (j['rssi'] as num?)?.toInt();
+    }
+    return r;
+  }
+
+  /// Age of the flight controller's position now: its age when the packet
+  /// was sent plus the time since that packet.
+  Duration get positionAge => Duration(seconds: status.positionAgeS) + age;
   int codedPackets = 0;
   int oneMPackets = 0;
   double? smoothRssi;
@@ -67,17 +123,23 @@ class BeaconRecord {
   /// Silence after which the beacon counts as not heard: about two default
   /// advertising intervals of its mode (STANDBY 5 s, LOW_BAT 10 s), never
   /// under 4 s, so the dial does not show «нет сигнала» between packets.
-  Duration get heardWindow => switch (status.mode) {
-        BeaconMode.standby => const Duration(seconds: 12),
-        BeaconMode.lowBat => const Duration(seconds: 22),
-        BeaconMode.beacon => const Duration(seconds: 6),
-        _ => const Duration(seconds: 4),
-      };
-  bool get fresh => age < const Duration(seconds: 15) || age < heardWindow;
+  /// In search mode packets come ten times a second: three seconds without
+  /// one already mean the signal is gone.
+  Duration get heardWindow => status.flags2.searchMode
+      ? const Duration(seconds: 3)
+      : switch (status.mode) {
+          BeaconMode.standby => const Duration(seconds: 12),
+          BeaconMode.lowBat => const Duration(seconds: 22),
+          BeaconMode.beacon => const Duration(seconds: 6),
+          _ => const Duration(seconds: 4),
+        };
+  bool get fresh => live && (age < const Duration(seconds: 15) || age < heardWindow);
 
+  /// A record restored after a restart may be days old: "flying" is said
+  /// only for as long as a flight can last.
   Reach get reach => fresh
       ? Reach.online
-      : status.mode == BeaconMode.onDrone && status.flags.power5v
+      : status.mode == BeaconMode.onDrone && status.flags.power5v && age < const Duration(hours: 2)
           ? Reach.flying
           : Reach.silent;
 
@@ -135,13 +197,24 @@ class BeaconStore extends ChangeNotifier {
   int codedTotal = 0;
   int oneMTotal = 0;
 
+  /// Set by the app: the phone's position, if it has a recent and accurate
+  /// fix. Stored with each beacon as the place where it was last heard.
+  PhoneFix? Function()? phoneFix;
+
+  /// Beacons not heard for this long are dropped from the saved list, unless
+  /// they are the user's own.
+  static const keepOthersFor = Duration(days: 7);
+
   StreamSubscription? _scanSub, _connSub;
   Timer? _notifyTimer, _rescanTimer;
   bool _dirty = false;
+  bool _seenDirty = false;
+  bool _restored = false;
   int _ticks = 0;
   Future<void>? _starting;
 
   static const _prefsMine = 'mine_beacons';
+  static const _prefsSeen = 'beacons_seen';
   static const _prefsCache = 'settings_cache_';
   static const _prefsPending = 'settings_pending_';
 
@@ -191,6 +264,51 @@ class BeaconStore extends ChangeNotifier {
         debugPrint('Own beacon list is damaged: $e');
       }
     }
+    _restoreSeen(p.getString(_prefsSeen));
+    _restored = true;
+    notifyListeners();
+  }
+
+  /// Beacons heard in earlier runs: shown as "was heard N ago" until they are
+  /// heard again, with the flight controller's position and the place of the
+  /// last reception still at hand.
+  void _restoreSeen(String? saved) {
+    if (saved == null) return;
+    final List list;
+    try {
+      list = jsonDecode(saved) as List;
+    } catch (e) {
+      debugPrint('Saved beacon list is damaged: $e');
+      return;
+    }
+    for (final j in list) {
+      try {
+        final r = BeaconRecord.fromJson(j as Map);
+        if (r == null || beacons.containsKey(r.id)) continue; // already heard in this run
+        if (!mine.containsKey(r.id) && r.age > keepOthersFor) continue;
+        beacons[r.id] = r;
+      } catch (e) {
+        debugPrint('Saved beacon is damaged: $e'); // the others are still good
+      }
+    }
+  }
+
+  /// Writes the beacon list to the phone now (the app is going to the
+  /// background); otherwise it is saved every few seconds while it changes.
+  Future<void> flush() async {
+    // Not before the saved list is read: it would be replaced by the few
+    // beacons heard since the start.
+    if (!_seenDirty || !_restored) return;
+    _seenDirty = false;
+    final p = await SharedPreferences.getInstance();
+    await p.setString(_prefsSeen, jsonEncode([for (final r in beacons.values) r.toJson()]));
+  }
+
+  /// Takes a beacon off the list (it comes back if it is heard again).
+  void forget(int id) {
+    beacons.remove(id);
+    _seenDirty = true;
+    flush();
     notifyListeners();
   }
 
@@ -289,6 +407,7 @@ class BeaconStore extends ChangeNotifier {
       // Without packets the screen still has to age: "no signal", "seen N s
       // ago" and the signal bars depend on the clock.
       final age = ++_ticks % 4 == 0 && beacons.isNotEmpty;
+      if (_ticks % 30 == 0) flush(); // every 9 s
       if (_dirty || age) {
         _dirty = false;
         notifyListeners();
@@ -335,6 +454,14 @@ class BeaconStore extends ChangeNotifier {
     if (st == null) return;
     final r = beacons.putIfAbsent(st.id, () => BeaconRecord(st.id));
     r.status = st;
+    r.live = true;
+    r.raw = Uint8List.fromList(p.data.sublist(0, CricketStatus.length));
+    final fix = phoneFix?.call();
+    if (fix != null) {
+      r.heardAt = fix;
+      r.heardRssi = p.rssi;
+    }
+    _seenDirty = true;
     // Only a connectable set gives an address GATT can use (the sets may get
     // separate addresses, docs/protocol.md).
     if (p.connectable || r.address.isEmpty) r.address = p.address;

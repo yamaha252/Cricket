@@ -8,7 +8,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app.dart';
 import '../map/tiles.dart';
+import '../state/beacons.dart';
 import '../state/locator.dart';
+import '../state/nav.dart';
 import 'beacons_page.dart';
 import 'widgets.dart';
 
@@ -132,6 +134,9 @@ class _MapPageState extends State<MapPage> {
           final loc = s.locator;
           final est = loc.result;
           final src = s.map.source;
+          // The beacon picked for the search: a line from the phone to its point.
+          final picked = loc.target == null ? null : s.beacons.beacons[loc.target];
+          final goal = picked == null ? null : navTarget(picked, estimate: est);
           return Stack(children: [
             FlutterMap(
               mapController: _controller,
@@ -163,6 +168,15 @@ class _MapPageState extends State<MapPage> {
                         points: _square(c.center, c.halfSizeM),
                         color: Colors.red.withValues(alpha: 0.12 + 0.45 * c.likelihood),
                       ),
+                  ]),
+                if (me != null && goal != null)
+                  PolylineLayer(polylines: [
+                    Polyline(
+                      points: [me, goal.point],
+                      strokeWidth: 3,
+                      color: Colors.deepPurple.withValues(alpha: 0.7),
+                      pattern: const StrokePattern.dotted(),
+                    ),
                   ]),
                 CircleLayer(circles: [
                   if (pos != null && me != null)
@@ -199,8 +213,22 @@ class _MapPageState extends State<MapPage> {
                         height: 56,
                         alignment: Alignment.topCenter,
                         child: _Pin(
-                          label: '${s.beacons.labelOf(r.id)}\nGPS ${formatAge(Duration(seconds: r.status.positionAgeS))}',
+                          label: '${s.beacons.labelOf(r.id)}\nGPS ${formatAge(r.positionAge)}',
                           color: r.status.mode.isLost ? Colors.red : Colors.deepPurple,
+                        ),
+                      ),
+                  // A beacon that fell silent: where the phone last heard it.
+                  for (final r in s.beacons.beacons.values)
+                    if (!r.fresh && r.heardAt != null)
+                      Marker(
+                        point: LatLng(r.heardAt!.lat, r.heardAt!.lon),
+                        width: 150,
+                        height: 56,
+                        alignment: Alignment.topCenter,
+                        child: _Pin(
+                          label: '${s.beacons.labelOf(r.id)}\nслышен ${formatAge(r.age)} назад',
+                          color: Colors.blueGrey,
+                          icon: Icons.hearing,
                         ),
                       ),
                   if (est != null)
@@ -283,9 +311,10 @@ class _MapPageState extends State<MapPage> {
 }
 
 class _Pin extends StatelessWidget {
-  const _Pin({required this.label, required this.color});
+  const _Pin({required this.label, required this.color, this.icon = Icons.place});
   final String label;
   final Color color;
+  final IconData icon;
 
   @override
   Widget build(BuildContext context) => Column(mainAxisSize: MainAxisSize.min, children: [
@@ -298,13 +327,24 @@ class _Pin extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(color: Colors.white, fontSize: 11)),
         ),
-        Icon(Icons.place, color: color, size: 22),
+        Icon(icon, color: color, size: 22),
       ]);
 }
 
 class _LocatorPanel extends StatelessWidget {
   const _LocatorPanel({required this.services});
   final Services services;
+
+  /// The beacon's name and how far its point is from the phone.
+  String _title(String label, BeaconRecord? r, Estimate? est) {
+    final pos = services.position.last, t = services.position.lastTime;
+    final goal = r == null ? null : navTarget(r, estimate: est);
+    if (pos == null || goal == null) return label;
+    // an old fix would give a distance from where the phone no longer is
+    if (t == null || DateTime.now().difference(t) > const Duration(seconds: 30)) return label;
+    final me = LatLng(pos.latitude, pos.longitude);
+    return '$label · ${formatDistance(distanceM(me, goal.point))} на ${compassPoint(bearingDeg(me, goal.point))}';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -321,7 +361,7 @@ class _LocatorPanel extends StatelessWidget {
           const SizedBox(width: 10),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-              Text(services.beacons.labelOf(id), style: Theme.of(context).textTheme.titleSmall),
+              Text(_title(services.beacons.labelOf(id), r, est), style: Theme.of(context).textTheme.titleSmall),
               Text(
                 est != null
                     ? 'Точек $n, область ±${est.radiusM.round()} м'

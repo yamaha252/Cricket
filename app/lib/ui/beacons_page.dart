@@ -131,9 +131,9 @@ class _BeaconTile extends StatelessWidget {
         subtitle: Text([
           record.reach == Reach.flying ? 'в полёте или вне связи' : s.mode.label,
           '${(s.batteryMv / 1000).toStringAsFixed(2)} В',
-          if (record.smoothRssi != null) '${record.smoothRssi!.round()} дБм',
-          if (record.distanceM != null) '≈${formatDistance(record.distanceM!)}',
-          phyLabel(record),
+          if (record.fresh && record.smoothRssi != null) '${record.smoothRssi!.round()} дБм',
+          if (record.fresh && record.distanceM != null) formatNear(record.distanceM!),
+          if (phyLabel(record).isNotEmpty) phyLabel(record), // empty until heard in this run
           if (!record.fresh) 'был ${formatAge(record.age)} назад',
           ...s.flags.describe(),
         ].join(' · ')),
@@ -150,12 +150,19 @@ String phyLabel(BeaconRecord r) => [
 
 String formatDistance(double m) => m < 1000 ? '${m.round()} м' : '${(m / 1000).toStringAsFixed(1)} км';
 
+/// Distance guessed from the signal: under a metre and a half the model says
+/// nothing more exact than "next to you".
+String formatNear(double m) => m < 1.5 ? 'рядом' : '≈ ${formatDistance(m)}';
+
 String formatAge(Duration d) {
   if (d.inSeconds < 60) return '${d.inSeconds} с';
   if (d.inMinutes < 60) return '${d.inMinutes} мин';
   if (d.inHours < 48) return '${d.inHours} ч';
   return '${d.inDays} дн';
 }
+
+/// «12 мин назад», and «только что» for the first seconds.
+String formatAgo(Duration d) => d.inSeconds < 5 ? 'только что' : '${formatAge(d)} назад';
 
 String modeDuration(CricketStatus s) =>
     s.minutesInMode >= 65535 ? '> 45 дн' : formatAge(Duration(minutes: s.minutesInMode));

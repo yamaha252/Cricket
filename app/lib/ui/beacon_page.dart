@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -11,6 +12,7 @@ import '../ble/ble.dart';
 import '../ble/pairing.dart';
 import '../protocol/cricket.dart';
 import '../state/beacons.dart';
+import '../state/nav.dart';
 import 'beacon_settings_page.dart';
 import 'beacons_page.dart';
 import 'setup_page.dart';
@@ -212,7 +214,7 @@ class _BeaconPageState extends State<BeaconPage> {
     }
     if (s.mode.isLost) {
       return (Icons.warning_amber, scheme.error,
-          '${s.mode == BeaconMode.escalate ? 'Тревога начинается' : 'Потерян'} ${modeDuration(s)} назад${s.flags.beeping ? ', пищит' : ''}');
+          '${s.mode == BeaconMode.escalate ? 'Тревога начинается' : 'Потерян'}${s.minutesInMode == 0 ? ' меньше минуты назад' : ' ${modeDuration(s)} назад'}${s.flags.beeping ? ', пищит' : ''}');
     }
     if (s.flags2.trialAlarm) return (Icons.volume_up, Colors.orange, 'Идёт пробная тревога');
     if (pending) return (Icons.schedule_send, Colors.orange, 'На связи. Отложенные настройки сейчас отправятся');
@@ -351,7 +353,7 @@ class _BeaconPageState extends State<BeaconPage> {
     final services = Services.of(context);
     final store = services.beacons;
     return ListenableBuilder(
-      listenable: Listenable.merge([store, services.locator]),
+      listenable: Listenable.merge([store, services.locator, services.position]),
       builder: (context, _) {
         final r = store.beacons[widget.id];
         if (r == null) {
@@ -378,7 +380,8 @@ class _BeaconPageState extends State<BeaconPage> {
             padding: const EdgeInsets.all(12),
             children: [
               if (_busy) const LinearProgressIndicator(),
-              _headlineCard(r, store.pendingSettings(r.id) != null),
+              _headlineCard(r, mine, store.pendingSettings(r.id) != null),
+              _navCard(services, r),
               _HotCold(
                 record: r,
                 sound: _sound,
@@ -398,18 +401,121 @@ class _BeaconPageState extends State<BeaconPage> {
     );
   }
 
-  Widget _headlineCard(BeaconRecord r, bool pending) {
+  Widget _headlineCard(BeaconRecord r, bool mine, bool pending) {
     final (icon, color, text) = _headline(r, pending);
     final scheme = Theme.of(context).colorScheme;
+    final s = r.status;
+    final online = r.reach == Reach.online;
+    // The one thing to do in this situation, next to the words that name it.
+    final actions = <Widget>[
+      if (online && s.mode.isLost && mine)
+        FilledButton(
+            onPressed: _busy ? null : () => _command(Command.silence(), 'Тревога выключена'),
+            child: const Text('Выключить тревогу')),
+      if (online && s.mode.isLost)
+        FilledButton.tonalIcon(
+            icon: const Icon(Icons.volume_up),
+            onPressed: _busy ? null : () => _command(Command.find(30), 'Пищит 30 с'),
+            label: const Text('Пищать 30 с')),
+      if (online && !mine && (s.flags2.unowned || s.flags.pairingWindow))
+        FilledButton.icon(
+            icon: const Icon(Icons.auto_fix_high),
+            onPressed: _busy ? null : () => _openSetup(r),
+            label: const Text('Настроить новый маячок')),
+    ];
     return Card(
-      color: r.status.mode.isLost && r.reach == Reach.online ? scheme.errorContainer : null,
-      child: ListTile(
-        leading: Icon(icon, color: color),
-        title: Text(text),
-        subtitle: pending && r.reach != Reach.online
-            ? const Text('Изменённые настройки сохранены в телефоне и отправятся, когда маячок будет на связи')
-            : null,
-      ),
+      color: s.mode.isLost && online ? scheme.errorContainer : null,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        ListTile(
+          leading: Icon(icon, color: color),
+          title: Text(text),
+          subtitle: pending && !online
+              ? const Text('Изменённые настройки сохранены в телефоне и отправятся, когда маячок будет на связи')
+              : null,
+        ),
+        if (actions.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: Wrap(spacing: 8, runSpacing: 4, children: actions),
+          ),
+      ]),
+    );
+  }
+
+  /// Distance and direction to the best point known for the beacon.
+  Widget _navCard(Services services, BeaconRecord r) {
+    final loc = services.locator;
+    final t = navTarget(r, estimate: loc.target == r.id ? loc.result : null);
+    if (t == null) return const SizedBox.shrink();
+    // On a drone that is not lost the flight controller's position is where
+    // the user stands: nothing to walk to.
+    if (t.kind == NavKind.fcGps && r.reach == Reach.online && !r.status.mode.isLost) {
+      return const SizedBox.shrink();
+    }
+    final pos = services.position.last, fixTime = services.position.lastTime;
+    final me = pos != null && fixTime != null && DateTime.now().difference(fixTime) < const Duration(seconds: 30)
+        ? LatLng(pos.latitude, pos.longitude)
+        : null;
+    final what = switch (t.kind) {
+      NavKind.estimate => 'Оценка по сигналу, ±${t.radiusM!.round()} м',
+      NavKind.fcGps => 'Последние координаты полётника, ${formatAgo(t.age!)}',
+      NavKind.lastHeard => 'Здесь телефон слышал маячок ${formatAgo(t.age!)}',
+    };
+    String title;
+    String? hint;
+    Widget leading = const Icon(Icons.place, size: 36);
+    if (me == null) {
+      title = 'Точка на карте';
+      hint = 'Нет геолокации телефона: расстояние неизвестно';
+    } else {
+      final d = distanceM(me, t.point);
+      // Closer than the point itself is known: the arrow would only spin.
+      if (d < math.max(5.0, math.max(pos!.accuracy, t.radiusM ?? 0))) {
+        title = 'Вы у точки (${formatDistance(d)})';
+        hint = r.fresh
+            ? 'Дальше — по уровню сигнала ниже'
+            : t.kind == NavKind.lastHeard
+                ? 'Отсюда маячок был слышен: походите вокруг, пока не появится сигнал'
+                : 'Маячок не слышен: осмотритесь, проверьте деревья и крыши';
+      } else {
+        final bearing = bearingDeg(me, t.point);
+        final a = arrowAngle(bearing,
+            speedMs: pos.speed, courseDeg: pos.heading, speedAccuracyMs: pos.speedAccuracy);
+        title = '${formatDistance(d)} на ${compassPoint(bearing)}';
+        hint = a.byCourse ? 'Стрелка показывает, куда повернуть' : 'Стрелка: север вверху. Пойдёте — покажет, куда повернуть';
+        leading = Transform.rotate(
+          angle: a.angle * math.pi / 180,
+          child: Icon(Icons.navigation, size: 36, color: Theme.of(context).colorScheme.primary),
+        );
+      }
+    }
+    return Card(
+      child: Column(children: [
+        ListTile(
+          leading: leading,
+          title: Text(title, style: Theme.of(context).textTheme.titleMedium),
+          subtitle: Text('$what\n$hint'),
+          isThreeLine: true,
+        ),
+        OverflowBar(alignment: MainAxisAlignment.end, children: [
+          TextButton(
+            onPressed: () async {
+              final ok = await Ble.instance.openMap(
+                  t.point.latitude, t.point.longitude, Services.of(context).beacons.labelOf(r.id));
+              if (!ok && mounted) showSnack(context, 'На телефоне нет приложения карт');
+            },
+            child: const Text('В картах телефона'),
+          ),
+          TextButton(
+            onPressed: () {
+              loc.select(r.id);
+              Navigator.of(context).pop();
+              services.showMap(focus: t.point);
+            },
+            child: const Text('На карте'),
+          ),
+        ]),
+      ]),
     );
   }
 
@@ -453,15 +559,17 @@ class _BeaconPageState extends State<BeaconPage> {
               Navigator.of(context).pop();
               services.showMap(focus: loc.result?.best ?? (r.status.hasPosition ? LatLng(r.status.lat, r.status.lon) : null));
             },
-            child: const Text('На карте'),
+            child: const Text('Точки на карте'),
           ),
         ]),
       ]),
     );
   }
 
+  /// Everything an engineer wants and a searcher does not: folded by default.
   Widget _infoCard(Services services, BeaconRecord r) {
     final s = r.status;
+    final h = r.heardAt;
     final rows = <(String, String)>[
       ('ID', s.idHex),
       ('Режим', '${s.mode.label}, ${modeDuration(s)}'),
@@ -471,34 +579,27 @@ class _BeaconPageState extends State<BeaconPage> {
       ('Флаги', s.flags.describe().isEmpty ? '—' : s.flags.describe().join(', ')),
       ('Последний пакет', '${formatAge(r.age)} назад'),
       if (s.hasPosition)
-        ('GPS полётника', '${s.lat.toStringAsFixed(6)}, ${s.lon.toStringAsFixed(6)}, ${formatAge(Duration(seconds: s.positionAgeS))} назад'),
+        ('GPS полётника', '${s.lat.toStringAsFixed(6)}, ${s.lon.toStringAsFixed(6)}, ${formatAge(r.positionAge)} назад'),
+      if (h != null)
+        ('Слышен из точки', '${h.lat.toStringAsFixed(6)}, ${h.lon.toStringAsFixed(6)}, ${r.heardRssi ?? '?'} дБм'),
     ];
     return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(children: [
+      clipBehavior: Clip.antiAlias,
+      child: ExpansionTile(
+        title: const Text('Подробности'),
+        subtitle: Text('${s.mode.label} · батарея ${(s.batteryMv / 1000).toStringAsFixed(2)} В'),
+        shape: const Border(),
+        childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+        children: [
           for (final (k, v) in rows)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 2),
               child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 SizedBox(width: 130, child: Text(k, style: Theme.of(context).textTheme.bodySmall)),
-                Expanded(child: Text(v)),
+                Expanded(child: SelectableText(v)),
               ]),
             ),
-          if (s.hasPosition)
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton.icon(
-                icon: const Icon(Icons.place),
-                label: const Text('Координаты на карте'),
-                onPressed: () {
-                  services.locator.select(r.id);
-                  Navigator.of(context).pop();
-                  services.showMap(focus: LatLng(s.lat, s.lon));
-                },
-              ),
-            ),
-        ]),
+        ],
       ),
     );
   }
@@ -535,17 +636,8 @@ class _BeaconPageState extends State<BeaconPage> {
           ]),
           const Divider(),
           Wrap(spacing: 8, runSpacing: 4, children: [
-            if (mine && s.mode.isLost)
-              FilledButton(
-                  onPressed: b ? null : () => _command(Command.silence(), 'Тревога выключена'),
-                  child: const Text('Выключить тревогу')),
-            if (!mine && (s.flags2.unowned || pairingOpen))
-              FilledButton.icon(
-                icon: const Icon(Icons.auto_fix_high),
-                onPressed: b ? null : () => _openSetup(r),
-                label: const Text('Настроить новый маячок'),
-              )
-            else if (!mine || pairingOpen)
+            // «Настроить новый маячок» is in the headline when it applies
+            if (mine ? pairingOpen : !(s.flags2.unowned || pairingOpen))
               FilledButton.tonalIcon(
                 icon: const Icon(Icons.link),
                 onPressed: b ? null : _pair,
@@ -573,6 +665,18 @@ class _BeaconPageState extends State<BeaconPage> {
               ),
             if (mine) OutlinedButton(onPressed: b ? null : _readContact, child: const Text('Контакт')),
           ]),
+          if (!mine)
+            TextButton(
+              onPressed: () async {
+                final locator = Services.of(context).locator;
+                if (await _confirm('Убрать маячок из списка? Он появится снова, когда будет слышен.')) {
+                  locator.drop(r.id);
+                  store.forget(r.id);
+                  if (mounted) Navigator.of(context).pop();
+                }
+              },
+              child: const Text('Убрать из списка'),
+            ),
           if (mine && _contact != null) Padding(padding: const EdgeInsets.only(top: 4), child: Text('Контакт: ${_contact!.isEmpty ? '—' : _contact}')),
           if (mine) ...[
             const Divider(),
@@ -649,6 +753,8 @@ class _HotCold extends StatelessWidget {
     if (heard && now != null && before != null) {
       final d = now - before;
       trend = d > 2 ? 'теплее ▲' : (d < -2 ? 'холоднее ▼' : 'так же');
+    } else if (heard) {
+      trend = 'жду ещё пакет, чтобы сравнить';
     }
     final color = heard ? heatColor(f) : Colors.grey;
     return Card(
@@ -671,7 +777,7 @@ class _HotCold extends StatelessWidget {
                 Text(heard ? '${rssi!.round()}' : '—',
                     style: Theme.of(context).textTheme.displayMedium?.copyWith(color: color)),
                 const Text('дБм'),
-                if (heard && record.distanceM != null) Text('≈ ${formatDistance(record.distanceM!)}'),
+                if (heard && record.distanceM != null) Text(formatNear(record.distanceM!)),
               ]),
             ]),
           ),
