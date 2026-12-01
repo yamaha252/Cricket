@@ -37,7 +37,7 @@
 | Документ | Содержание |
 |---|---|
 | [docs/requirements.md](docs/requirements.md) | требования |
-| [docs/decisions.md](docs/decisions.md) | журнал решений с причинами (D-1…D-51) |
+| [docs/decisions.md](docs/decisions.md) | журнал решений с причинами (D-1…D-52) |
 | [docs/concept.md](docs/concept.md) | архитектура, режимы, признаки падения, радио, энергобюджет |
 | [docs/protocol.md](docs/protocol.md) | реклама Cricket, интервалы по режимам, сервис GATT, команды, привязка |
 | [docs/components.md](docs/components.md) | компоненты, коды LCSC, номиналы, требования к антенне, масса |
