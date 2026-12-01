@@ -12,7 +12,7 @@
 
 LOG_MODULE_REGISTER(config, LOG_LEVEL_INF);
 
-#define CFG_STORE_VER 2
+#define CFG_STORE_VER 3
 
 BUILD_ASSERT(CFG_NAME_MAX <= CONFIG_BT_DEVICE_NAME_MAX);
 BUILD_ASSERT(sizeof(CONFIG_BT_DEVICE_NAME) - 1 <= CFG_NAME_MAX);
@@ -30,6 +30,7 @@ static const struct cricket_cfg defaults = {
 		[MODE_LOW_BAT] = {10000, 10000},
 	},
 	.preflight = 1,
+	.link_lost_s = CFG_LINK_LOST_MIN_S,
 };
 
 struct cfg_store {
@@ -56,6 +57,10 @@ static bool valid(const struct cricket_cfg *c)
 		}
 	}
 	if (c->rssi_1m > 0 || c->preflight > 1) {
+		return false;
+	}
+	if (c->link_lost_s &&
+	    (c->link_lost_s < CFG_LINK_LOST_MIN_S || c->link_lost_s > CFG_LINK_LOST_MAX_S)) {
 		return false;
 	}
 	for (int m = 0; m < CFG_MODES; m++) {
@@ -116,6 +121,16 @@ bool config_preflight(void)
 
 	K_SPINLOCK(&lock) {
 		v = cfg.preflight;
+	}
+	return v;
+}
+
+uint16_t config_link_lost_s(void)
+{
+	uint16_t v;
+
+	K_SPINLOCK(&lock) {
+		v = cfg.link_lost_s;
 	}
 	return v;
 }
@@ -209,6 +224,12 @@ size_t config_encode(uint8_t *buf, size_t size)
 	n = put(buf, size, n, CFG_KEY_RSSI_1M, &c.rssi_1m, 1);
 	n = put(buf, size, n, CFG_KEY_PREFLIGHT, &c.preflight, 1);
 	{
+		uint8_t v[2];
+
+		sys_put_le16(c.link_lost_s, v);
+		n = put(buf, size, n, CFG_KEY_LINK_LOST, v, sizeof(v));
+	}
+	{
 		char own[CFG_OWNER_MAX];
 		size_t len = config_owner(own, sizeof(own));
 
@@ -275,6 +296,12 @@ uint8_t config_write(const uint8_t *buf, size_t len)
 				c.tx_dbm[key == CFG_KEY_TX_CODED ? CFG_SET_CODED : CFG_SET_1M] =
 					(int8_t)v[0];
 			}
+			break;
+		case CFG_KEY_LINK_LOST:
+			if (vlen != 2) {
+				return BT_ATT_ERR_INVALID_ATTRIBUTE_LEN;
+			}
+			c.link_lost_s = sys_get_le16(v);
 			break;
 		default:
 			if (key < CFG_KEY_INTERVALS || key >= CFG_KEY_INTERVALS + CFG_MODES) {

@@ -5,8 +5,9 @@
  *   5 V present            -> ON_DRONE (radio off while armed)
  *   flight ended abnormally, 5 V still present -> ESCALATE -> ALARM:
  *             disarmed with failsafe active, disarmed in the air (free fall,
- *             impact or GPS speed around the disarm), or no RC link for
- *             LINK_LOST_TIME after a flight
+ *             impact or GPS speed around the disarm), or no RC link after a
+ *             flight for the time set in config.c (5 V going off during the
+ *             quiet phase of that one is a battery swap -> STANDBY)
  *   5 V lost: armed, impact within IMPACT_WINDOW, or failsafe after a flight
  *                                                   -> ALARM
  *             disarmed reported by MSP recently    -> STANDBY (battery swap)
@@ -55,7 +56,6 @@ LOG_MODULE_REGISTER(modes, LOG_LEVEL_INF);
 #define BATTERY_CHECK_MS    (60 * 1000)
 #define DISARM_LEAD_MS      1500  /* free fall may be seen before MSP reports the disarm */
 #define DISARM_TAIL_MS      (5 * 1000) /* fall or impact after the disarm */
-#define LINK_LOST_TIME_MS   (30 * 1000)
 #define FIND_SWITCH_S       60    /* BEEPER switch: FIND repeated while it stays on */
 #define FC_RESTART_GAP_MS   2000  /* MSP silent this long while armed: FC rebooted */
 #define VIN_GLITCH_MS       (10 * 1000)
@@ -64,6 +64,8 @@ LOG_MODULE_REGISTER(modes, LOG_LEVEL_INF);
 #define PREFLIGHT_GAP_MS    (2500)
 #define PREFLIGHT_LOW_MV    3700  /* less is not enough for a long alarm */
 #define LOW_BAT_MV          3400
+#define TEST_ALARM_MAX_S    30
+#define TEST_ALARM_GAP_MS   2000  /* between the bursts of the trial alarm */
 #define CRITICAL_BAT_MV     3200
 
 struct event {
@@ -100,6 +102,8 @@ static bool vin_lost_flying;
 static uint16_t pre_vin_mv;   /* tag battery before 5 V came, for the preflight check */
 static uint16_t mv_without_vin; /* last battery reading while not charging */
 static uint8_t preflight_step;
+static bool link_escalate;    /* ESCALATE raised only by the missing RC link */
+static int64_t test_until;    /* trial alarm from the app runs until then, 0: off */
 
 static void preflight_fn(struct k_work *w);
 static K_WORK_DELAYABLE_DEFINE(preflight_work, preflight_fn);
@@ -156,8 +160,20 @@ static void update_radio(void)
 	}
 }
 
+/* State that the app shows but that is no mode: second flag byte. True if it changed. */
+static bool sync_flags2(void)
+{
+	uint8_t all = FLAG2_MSP | FLAG2_FLYING | FLAG2_LINK_WARN | FLAG2_TEST;
+	uint8_t set = (inputs_vin_present() && msp_fresh() ? FLAG2_MSP : 0) |
+		      (mode == MODE_ON_DRONE && flying() ? FLAG2_FLYING : 0) |
+		      (link_escalate ? FLAG2_LINK_WARN : 0) | (test_until ? FLAG2_TEST : 0);
+
+	return status_update_flags2(set, all & ~set);
+}
+
 static void publish(void)
 {
+	sync_flags2();
 	adv_refresh();
 	gatt_notify_status();
 	last_refresh = k_uptime_get();
@@ -169,6 +185,7 @@ static void enter(enum cricket_mode m)
 		return;
 	}
 	LOG_INF("%s -> %s", status_mode_name(mode), status_mode_name(m));
+	link_escalate = false;
 	sensors(m != MODE_SHIP && inputs_vin_present());
 	mode = m;
 	mode_since = k_uptime_get();
@@ -255,6 +272,32 @@ static void flight_lost(const char *why, bool impact)
 }
 
 static bool fc_restarted; /* MSP went silent while armed and came back disarmed */
+
+/*
+ * Trial alarm from the app: the real alarm burst at its real loudness for a
+ * few seconds, so the owner hears what a crash will sound like. No mode
+ * change; a real alarm, a flight or storage ends it.
+ */
+static void test_fn(struct k_work *w);
+static K_WORK_DELAYABLE_DEFINE(test_work, test_fn);
+
+static void test_fn(struct k_work *w)
+{
+	if (!test_until) {
+		return;
+	}
+	if (k_uptime_get() >= test_until || alarming() || mode == MODE_SHIP ||
+	    (mode == MODE_ON_DRONE && flying())) {
+		test_until = 0;
+		LOG_INF("trial alarm over");
+		publish();
+		return;
+	}
+	if (!buzzer_active()) {
+		buzzer_play(BUZZ_ALARM, 0);
+	}
+	k_work_reschedule(&test_work, K_MSEC(TEST_ALARM_GAP_MS));
+}
 
 /* After a disarm, and on every fall or impact shortly after it */
 static void check_disarm(void)
@@ -396,6 +439,7 @@ static void handle(enum mode_event ev, uint8_t arg)
 		}
 		/* Forget the last flight: until MSP answers the drone counts as disarmed */
 		pre_vin_mv = mv_without_vin > 0 ? mv_without_vin : MAX(battery_mv(), 0);
+		pair_open_if_unowned();
 		armed = false;
 		msp = 0;
 		vibrating = false;
@@ -416,6 +460,15 @@ static void handle(enum mode_event ev, uint8_t arg)
 	case EV_VIN_OFF:
 		if (mode == MODE_ON_DRONE) {
 			power_lost();
+		} else if (mode == MODE_ESCALATE && link_escalate) {
+			/*
+			 * Only the RC link was missing and the warning is still quiet:
+			 * the pilot switched the transmitter off first and now unplugs
+			 * the battery. A lost drone does not lose 5 V in these seconds.
+			 */
+			LOG_INF("5 V off during the link-loss warning: battery removed");
+			status_update_flags(0, FLAG_VIN | FLAG_WAS_ARMED);
+			enter(MODE_STANDBY);
 		} else {
 			/* an alarm raised on 5 V goes on from the battery */
 			status_update_flags(0, FLAG_VIN);
@@ -463,6 +516,21 @@ static void handle(enum mode_event ev, uint8_t arg)
 		break;
 	case EV_CMD_SEARCH:
 		adv_search(arg * 60U); /* ignored while the radio is quiet in flight */
+		break;
+	case EV_CMD_TEST:
+		if (alarming() || (mode == MODE_ON_DRONE && flying())) {
+			break;
+		}
+		if (arg) {
+			LOG_INF("trial alarm for %u s", MIN(arg, TEST_ALARM_MAX_S));
+			test_until = k_uptime_get() + MIN(arg, TEST_ALARM_MAX_S) * MSEC_PER_SEC;
+			k_work_reschedule(&test_work, K_NO_WAIT);
+		} else if (test_until) {
+			test_until = 0;
+			k_work_cancel_delayable(&test_work);
+			buzzer_play(BUZZ_OFF, 0);
+			LOG_INF("trial alarm stopped");
+		}
 		break;
 	}
 	publish();
@@ -549,6 +617,7 @@ static void tick_fn(struct k_work *w)
 {
 	int64_t now = k_uptime_get();
 	int64_t in_mode = now - mode_since;
+	int64_t link_ms = config_link_lost_s() * (int64_t)MSEC_PER_SEC; /* 0: sign off */
 	k_timeout_t next = K_SECONDS(10);
 
 	wdog_feed();
@@ -569,9 +638,11 @@ static void tick_fn(struct k_work *w)
 
 	switch (mode) {
 	case MODE_ON_DRONE:
-		if (!armed && flew && rxloss_since >= 0 && msp_fresh() &&
-		    now - rxloss_since >= LINK_LOST_TIME_MS) {
+		if (link_ms && !armed && flew && rxloss_since >= 0 && msp_fresh() &&
+		    now - rxloss_since >= link_ms) {
 			flight_lost("no RC link after the flight", false);
+			link_escalate = true;
+			publish(); /* the app tells the pilot that unplugging the battery ends it */
 			return;
 		}
 		update_radio(); /* MSP may have gone silent */
@@ -579,9 +650,9 @@ static void tick_fn(struct k_work *w)
 			/* flyaway: send the latest GPS fix often */
 			publish();
 			next = K_MSEC(FLYAWAY_REFRESH_MS);
-		} else if (!armed && flew && rxloss_since >= 0) {
+		} else if (link_ms && !armed && flew && rxloss_since >= 0) {
 			/* wake up when the link has been lost for the full time, not a tick later */
-			int64_t left = rxloss_since + LINK_LOST_TIME_MS - now;
+			int64_t left = rxloss_since + link_ms - now;
 
 			if (left > 0 && left < 10 * MSEC_PER_SEC) {
 				next = K_MSEC(left);
@@ -620,7 +691,8 @@ static void tick_fn(struct k_work *w)
 		break;
 	}
 
-	if (now - last_refresh >= REFRESH_MS) {
+	/* MSP falling silent changes a flag without any event */
+	if (sync_flags2() || now - last_refresh >= REFRESH_MS) {
 		publish();
 	}
 	k_work_reschedule(&tick_work, next);

@@ -26,6 +26,7 @@ config CRICKET_MSP
 	select SERIAL
 	select UART_INTERRUPT_DRIVEN
 	select PM_DEVICE
+	select PINCTRL_DYNAMIC
 	help
 	  Polls MSP_STATUS (armed) and MSP_RAW_GPS over the UART aliased
 	  msp-uart while 5 V is present.

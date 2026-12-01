@@ -19,6 +19,7 @@ enum mode_event {
 	EV_CMD_FIND, /* arg: seconds, 0 stops */
 	EV_CMD_SILENCE,
 	EV_CMD_SEARCH, /* arg: minutes of fast advertising, 0 stops */
+	EV_CMD_TEST, /* arg: seconds of the trial alarm, 0 stops */
 	EV_DFU,      /* open the firmware update window; arg 1: from the button */
 	EV_PAIRED,   /* a phone bonded */
 };

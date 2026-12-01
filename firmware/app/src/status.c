@@ -12,6 +12,7 @@ static uint32_t id;
 static enum cricket_mode mode = MODE_STANDBY;
 static int64_t mode_since_ms;
 static uint8_t flags;
+static uint8_t flags2;
 static uint16_t battery_mv;
 static int32_t lat_e7, lon_e7;
 static int64_t pos_at = -1;
@@ -50,6 +51,24 @@ void status_update_flags(uint8_t set, uint8_t clear)
 	}
 }
 
+bool status_update_flags2(uint8_t set, uint8_t clear)
+{
+	bool changed;
+
+	K_SPINLOCK(&lock) {
+		uint8_t v = (flags2 & ~clear) | set;
+
+		changed = v != flags2;
+		flags2 = v;
+	}
+	return changed;
+}
+
+uint8_t status_flags2(void)
+{
+	return flags2;
+}
+
 void status_set_battery(uint16_t mv)
 {
 	K_SPINLOCK(&lock) {
@@ -79,6 +98,7 @@ void status_build(struct cricket_payload *out)
 		out->id = sys_cpu_to_le32(id);
 		out->mode = mode;
 		out->flags = flags;
+		out->flags2 = flags2;
 		out->battery_mv = sys_cpu_to_le16(battery_mv);
 		out->rssi_1m = rssi_1m;
 		out->mode_minutes = sys_cpu_to_le16(MIN(minutes, UINT16_MAX));

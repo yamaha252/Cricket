@@ -47,6 +47,8 @@ static struct bt_data sd[1]; /* device name, set from the app (config.c) */
 static enum cricket_mode cur_mode = MODE_STANDBY;
 static bool cur_quiet;
 static bool searching; /* adv_search() */
+static bool pairing;   /* adv_pairing(): the pairing window is open */
+static bool ready;     /* adv_init() has made the sets */
 
 static void search_end_fn(struct k_work *w);
 static K_WORK_DELAYABLE_DEFINE(search_end_work, search_end_fn);
@@ -64,7 +66,13 @@ static uint16_t interval_for(const struct cricket_cfg *c, int set, enum cricket_
 	}
 	ms = c->interval_ms[mode][set];
 	/* a set switched off in the settings stays off */
-	return ms && searching ? MIN(ms, ADV_SEARCH_INTERVAL_MS) : ms;
+	if (!ms) {
+		return 0;
+	}
+	if (searching) {
+		return MIN(ms, ADV_SEARCH_INTERVAL_MS);
+	}
+	return pairing ? MIN(ms, ADV_PAIR_INTERVAL_MS) : ms;
 }
 
 static struct bt_le_adv_param param_for(const struct adv_set *s, uint16_t ms)
@@ -213,6 +221,7 @@ int adv_init(void)
 		}
 		set_data(s); /* TX power is set by adv_apply() before the first start */
 	}
+	ready = true;
 	return 0;
 }
 
@@ -241,6 +250,7 @@ void adv_apply(enum cricket_mode mode, bool quiet)
 		bt_conn_foreach(BT_CONN_TYPE_LE, disconnect, NULL);
 		if (searching) {
 			searching = false; /* must not come back by itself after the landing */
+			status_update_flags2(0, FLAG2_SEARCH);
 			k_work_cancel_delayable(&search_end_work);
 			LOG_INF("search mode off: flying");
 		}
@@ -303,8 +313,10 @@ static void search_end_fn(struct k_work *w)
 		return;
 	}
 	searching = false;
+	status_update_flags2(0, FLAG2_SEARCH);
 	LOG_INF("search mode off");
 	adv_apply(cur_mode, cur_quiet);
+	adv_refresh(); /* the flag is in the advertising data */
 }
 
 void adv_search(uint16_t seconds)
@@ -319,14 +331,32 @@ void adv_search(uint16_t seconds)
 	}
 	seconds = MIN(seconds, ADV_SEARCH_MAX_S);
 	searching = true;
+	status_update_flags2(FLAG2_SEARCH, 0);
 	k_work_reschedule(&search_end_work, K_SECONDS(seconds));
 	LOG_INF("search mode: every %u ms for %u s", ADV_SEARCH_INTERVAL_MS, seconds);
 	adv_apply(cur_mode, cur_quiet);
 }
 
+static void pairing_fn(struct k_work *w)
+{
+	if (ready && cur_mode != MODE_SHIP) {
+		adv_apply(cur_mode, cur_quiet);
+	}
+}
+
+static K_WORK_DEFINE(pairing_work, pairing_fn);
+
+void adv_pairing(bool open)
+{
+	pairing = open;
+	/* called from the Bluetooth and main threads too: the sets are touched on the work queue */
+	k_work_submit(&pairing_work);
+}
+
 void adv_stop_all(void)
 {
 	searching = false;
+	status_update_flags2(0, FLAG2_SEARCH);
 	k_work_cancel_delayable(&search_end_work);
 	for (int i = 0; i < SET_COUNT; i++) {
 		bt_le_ext_adv_stop(sets[i].adv);

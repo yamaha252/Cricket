@@ -8,9 +8,26 @@
 #include <zephyr/logging/log.h>
 #include <zephyr/pm/device.h>
 #include <zephyr/sys/byteorder.h>
+#include <string.h>
+
+#define USER_NODE DT_PATH(zephyr_user)
+
+/*
+ * TX and RX can be exchanged at run time when the board gives both pin sets
+ * (msp-normal-default, msp-swapped-default, msp-sleep in zephyr,user): the two
+ * wires may then be soldered to the flight controller either way round.
+ */
+#if DT_NODE_HAS_PROP(USER_NODE, msp_swapped_default)
+#include <zephyr/drivers/pinctrl.h>
+#include <zephyr/settings/settings.h>
+#define HAS_SWAP 1
+#else
+#define HAS_SWAP 0
+#endif
 
 LOG_MODULE_REGISTER(msp, LOG_LEVEL_INF);
 
+#define MSP_FC_VARIANT 2 /* four letters: BTFL, INAV */
 #define MSP_STATUS  101
 #define MSP_RAW_GPS 106
 #define MSP_BOXIDS  119
@@ -33,6 +50,11 @@ LOG_MODULE_REGISTER(msp, LOG_LEVEL_INF);
 #define HEARTBEAT_MS   1000 /* repeat the armed state so modes know MSP is alive */
 #define MIN_GPS_SATS   4
 #define MAX_PAYLOAD    128
+#define ALIVE_MS       2000 /* a valid frame this recently: the FC answers */
+#define VARIANT_EVERY  8    /* polls, until the FC has told what it is */
+#define SWAP_POLLS     8    /* silent polls (2 s) before the other pin order is tried */
+#define SWAP_SLOW_AFTER 10  /* tries; then one every SWAP_SLOW_POLLS */
+#define SWAP_SLOW_POLLS 120
 
 static const struct device *const uart = DEVICE_DT_GET(DT_ALIAS(msp_uart));
 
@@ -61,6 +83,61 @@ static int64_t moving_at = -1;
 static int64_t last_post;
 static uint32_t polls;
 static bool running;
+
+/* Diagnostics for the app (msp_diag) */
+static uint32_t rx_bytes;
+static uint32_t frames;
+static int64_t frame_at = -1;
+static char variant[4];
+static uint8_t gps_fix;
+static uint8_t gps_sats = UINT8_MAX;
+
+static bool swapped;        /* pins in use */
+#if HAS_SWAP
+static bool stored_swapped; /* pin order that worked last time, from settings */
+static uint32_t silent_polls;
+static uint32_t swap_tries;
+
+PINCTRL_DT_DEV_CONFIG_DECLARE(DT_ALIAS(msp_uart));
+PINCTRL_DT_STATE_PINS_DEFINE(USER_NODE, msp_normal_default);
+PINCTRL_DT_STATE_PINS_DEFINE(USER_NODE, msp_swapped_default);
+PINCTRL_DT_STATE_PINS_DEFINE(USER_NODE, msp_sleep);
+
+static const struct pinctrl_state pins_normal[] = {
+	PINCTRL_DT_STATE_INIT(msp_normal_default, PINCTRL_STATE_DEFAULT),
+	PINCTRL_DT_STATE_INIT(msp_sleep, PINCTRL_STATE_SLEEP),
+};
+static const struct pinctrl_state pins_swapped[] = {
+	PINCTRL_DT_STATE_INIT(msp_swapped_default, PINCTRL_STATE_DEFAULT),
+	PINCTRL_DT_STATE_INIT(msp_sleep, PINCTRL_STATE_SLEEP),
+};
+
+static int swap_set(const char *key, size_t len, settings_read_cb read_cb, void *cb_arg)
+{
+	uint8_t v;
+
+	if (!strcmp(key, "swap") && len == 1 && read_cb(cb_arg, &v, 1) == 1) {
+		stored_swapped = v;
+	}
+	return 0;
+}
+
+SETTINGS_STATIC_HANDLER_DEFINE(cricket_msp, "msp", NULL, swap_set, NULL, NULL);
+
+/* The UART must be suspended: the driver applies the pins when it resumes. */
+static void use_pins(bool swap)
+{
+	int err = pinctrl_update_states(PINCTRL_DT_DEV_CONFIG_GET(DT_ALIAS(msp_uart)),
+					swap ? pins_swapped : pins_normal,
+					ARRAY_SIZE(pins_normal));
+
+	if (err) {
+		LOG_WRN("pins not changed (%d)", err);
+		return;
+	}
+	swapped = swap;
+}
+#endif
 
 static void poll_fn(struct k_work *w);
 static void frame_fn(struct k_work *w);
@@ -156,6 +233,8 @@ static void handle_gps(const uint8_t *p, uint8_t len)
 	}
 	fix = p[0]; /* Betaflight: 0/2, INAV: 0 none, 1 2D, 2 3D */
 	sats = p[1];
+	gps_fix = fix;
+	gps_sats = sats;
 	if (fix >= 2 && sats >= MIN_GPS_SATS) {
 		status_set_position((int32_t)sys_get_le32(&p[2]), (int32_t)sys_get_le32(&p[6]));
 		/* lat, lon, alt u16, then ground speed u16 in cm/s */
@@ -196,7 +275,26 @@ static void handle_boxids(const uint8_t *p, uint8_t len)
 
 static void frame_fn(struct k_work *w)
 {
+	frames++;
+	frame_at = k_uptime_get();
+#if HAS_SWAP
+	silent_polls = 0;
+	if (frames == 1 && swapped != stored_swapped) {
+		uint8_t v = swapped;
+
+		/* start with this pin order next time, or the preflight check comes too early */
+		LOG_INF("FC answers on %s pins, remembered", swapped ? "swapped" : "normal");
+		stored_swapped = swapped;
+		settings_save_one("msp/swap", &v, sizeof(v));
+	}
+#endif
 	switch (frame.cmd) {
+	case MSP_FC_VARIANT:
+		if (frame.len >= sizeof(variant)) {
+			memcpy(variant, frame.buf, sizeof(variant));
+			LOG_INF("FC is %.4s", variant);
+		}
+		break;
 	case MSP_BOXIDS:
 		handle_boxids(frame.buf, frame.len);
 		break;
@@ -265,11 +363,26 @@ static void uart_isr(const struct device *dev, void *user_data)
 
 	while (uart_irq_update(dev) && uart_irq_rx_ready(dev)) {
 		n = uart_fifo_read(dev, buf, sizeof(buf));
+		rx_bytes += MAX(n, 0);
 		for (int i = 0; i < n; i++) {
 			rx_byte(buf[i]);
 		}
 	}
 }
+
+#if HAS_SWAP
+/* Nothing valid has come since polling started: the wires may be the other way round */
+static void try_other_pins(void)
+{
+	uart_irq_rx_disable(uart);
+	pm_device_action_run(uart, PM_DEVICE_ACTION_SUSPEND);
+	use_pins(!swapped);
+	pm_device_action_run(uart, PM_DEVICE_ACTION_RESUME);
+	rx.state = RX_IDLE;
+	uart_irq_rx_enable(uart);
+	LOG_INF("no MSP answer: trying %s pins", swapped ? "swapped" : "normal");
+}
+#endif
 
 static void poll_fn(struct k_work *w)
 {
@@ -277,9 +390,20 @@ static void poll_fn(struct k_work *w)
 		return;
 	}
 	polls++;
+#if HAS_SWAP
+	/* only until the first answer: a FC that fell silent later has not been rewired */
+	if (frames == 0 &&
+	    ++silent_polls >= (swap_tries < SWAP_SLOW_AFTER ? SWAP_POLLS : SWAP_SLOW_POLLS)) {
+		silent_polls = 0;
+		swap_tries++;
+		try_other_pins();
+	}
+#endif
 	if (arm_bit < 0 ||
 	    (polls % BOXIDS_EVERY == 0 && (state < 0 || !(state & MSP_ARMED)))) {
 		send(MSP_BOXIDS);
+	} else if (!variant[0] && polls % VARIANT_EVERY == 1) {
+		send(MSP_FC_VARIANT);
 	} else if (polls % GPS_EVERY == 0) {
 		send(MSP_RAW_GPS);
 	} else {
@@ -301,7 +425,27 @@ int msp_init(void)
 		return err;
 	}
 	pm_device_action_run(uart, PM_DEVICE_ACTION_SUSPEND);
+#if HAS_SWAP
+	if (stored_swapped) {
+		use_pins(true);
+	}
+#endif
 	return 0;
+}
+
+void msp_diag(struct msp_diag *out)
+{
+#if HAS_SWAP
+	/* someone is watching the link in the app: keep trying both pin orders quickly */
+	swap_tries = 0;
+#endif
+	out->swapped = swapped;
+	out->answering = running && frame_at >= 0 && k_uptime_get() - frame_at <= ALIVE_MS;
+	out->gps_fix = gps_fix;
+	out->gps_sats = gps_sats;
+	memcpy(out->variant, variant, sizeof(out->variant));
+	out->rx_bytes = rx_bytes;
+	out->frames = frames;
 }
 
 void msp_start(void)
@@ -314,6 +458,16 @@ void msp_start(void)
 	state = -1;
 	moving_at = -1;
 	arm_bit = -1; /* the FC may have been swapped or reconfigured */
+	rx_bytes = 0;
+	frames = 0;
+	frame_at = -1;
+	memset(variant, 0, sizeof(variant));
+	gps_fix = 0;
+	gps_sats = UINT8_MAX;
+#if HAS_SWAP
+	silent_polls = 0;
+	swap_tries = 0;
+#endif
 	pm_device_action_run(uart, PM_DEVICE_ACTION_RESUME);
 	uart_irq_rx_enable(uart);
 	k_work_reschedule(&poll_work, K_NO_WAIT);

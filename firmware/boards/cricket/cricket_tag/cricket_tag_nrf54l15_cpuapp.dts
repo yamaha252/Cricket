@@ -62,6 +62,10 @@
 		chrg-gpios = <&gpio2 4 (GPIO_PULL_UP | GPIO_ACTIVE_LOW)>;
 		/* PAM8904E EN1: 0 = 1x, 1 = 3x (EN2 tied to VBAT, D-28) */
 		buz-en1-gpios = <&gpio2 5 GPIO_ACTIVE_HIGH>;
+		/* MSP UART pin sets for msp.c: as drawn, TX and RX exchanged, sleep */
+		msp-normal-default = <&uart30_default>;
+		msp-swapped-default = <&uart30_swapped>;
+		msp-sleep = <&uart30_sleep>;
 	};
 
 	aliases {

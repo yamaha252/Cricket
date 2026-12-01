@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "pair.h"
+#include "adv.h"
 #include "modes.h"
 #include "status.h"
 
@@ -11,6 +12,7 @@
 LOG_MODULE_REGISTER(pair, LOG_LEVEL_INF);
 
 #define PAIR_WINDOW_S 60
+#define PAIR_FIRST_WINDOW_S (5 * 60) /* no phone bonded yet */
 
 static atomic_t open;
 static bt_addr_le_t keep_addr;
@@ -24,6 +26,7 @@ static void close_fn(struct k_work *w)
 {
 	if (atomic_clear(&open)) {
 		status_update_flags(0, FLAG_PAIRING);
+		adv_pairing(false);
 		LOG_INF("pairing window closed");
 	}
 }
@@ -49,6 +52,7 @@ static void pairing_complete(struct bt_conn *conn, bool bonded)
 	bt_addr_le_to_str(bt_conn_get_dst(conn), addr, sizeof(addr));
 	LOG_INF("paired with %s, bonded %d", addr, bonded);
 	if (bonded) {
+		status_update_flags2(0, FLAG2_UNOWNED);
 		k_work_reschedule(&close_work, K_NO_WAIT);
 		modes_post(EV_PAIRED, 0);
 	}
@@ -97,15 +101,37 @@ int pair_init(void)
 	}
 	bt_foreach_bond(BT_ID_DEFAULT, count_bond, &bonds);
 	LOG_INF("%d bonded phone(s)", bonds);
+	pair_open_if_unowned();
 	return 0;
+}
+
+static void open_for(int seconds)
+{
+	/* never shorten a window that is already open for longer */
+	if (atomic_set(&open, 1) &&
+	    k_work_delayable_remaining_get(&close_work) > k_ms_to_ticks_ceil32(seconds * 1000)) {
+		return;
+	}
+	status_update_flags(FLAG_PAIRING, 0);
+	adv_pairing(true);
+	k_work_reschedule(&close_work, K_SECONDS(seconds));
+	LOG_INF("pairing window open for %d s", seconds);
 }
 
 void pair_open(void)
 {
-	atomic_set(&open, 1);
-	status_update_flags(FLAG_PAIRING, 0);
-	k_work_reschedule(&close_work, K_SECONDS(PAIR_WINDOW_S));
-	LOG_INF("pairing window open for %d s", PAIR_WINDOW_S);
+	open_for(PAIR_WINDOW_S);
+}
+
+void pair_open_if_unowned(void)
+{
+	int bonds = 0;
+
+	bt_foreach_bond(BT_ID_DEFAULT, count_bond, &bonds);
+	status_update_flags2(bonds ? 0 : FLAG2_UNOWNED, bonds ? FLAG2_UNOWNED : 0);
+	if (bonds == 0) {
+		open_for(PAIR_FIRST_WINDOW_S);
+	}
 }
 
 void pair_forget_others(const bt_addr_le_t *keep)

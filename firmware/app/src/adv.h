@@ -25,3 +25,10 @@ void adv_stop_all(void);
 #define ADV_SEARCH_INTERVAL_MS 100
 #define ADV_SEARCH_MAX_S       (10 * 60)
 void adv_search(uint16_t seconds);
+/*
+ * Pairing window open: every set that is on advertises at least every
+ * ADV_PAIR_INTERVAL_MS, or a phone needs several of the slow standby
+ * intervals to connect (17 s seen with 5 s on the DK, 2026-12-01).
+ */
+#define ADV_PAIR_INTERVAL_MS 250
+void adv_pairing(bool open);

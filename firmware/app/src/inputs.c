@@ -193,7 +193,7 @@ static struct button sims[] = {
  * The same simulation from the UART shell, so tests run without pressing the
  * DK buttons: sim vin on|off, sim armed on|off, sim msp <bits>|off, sim impact,
  * sim freefall, sim vibration on|off, sim btn short|hold <s>; and the app's
- * SEARCH command: sim search <minutes>.
+ * SEARCH and TEST commands: sim search <minutes>, sim test <seconds>.
  */
 static void sim_release_fn(struct k_work *w)
 {
@@ -327,6 +327,20 @@ static int cmd_search(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+static int cmd_test(const struct shell *sh, size_t argc, char **argv)
+{
+	char *end;
+	unsigned long s = strtoul(argv[1], &end, 10);
+
+	if (*end || end == argv[1] || s > 255) {
+		shell_error(sh, "sim test <seconds>, 0 stops");
+		return -EINVAL;
+	}
+	LOG_INF("sim: TEST %lu s", s);
+	modes_post(EV_CMD_TEST, s);
+	return 0;
+}
+
 SHELL_STATIC_SUBCMD_SET_CREATE(sim_cmds,
 	SHELL_CMD_ARG(vin, NULL, "5 V from the flight controller: on|off", cmd_vin, 2, 0),
 	SHELL_CMD_ARG(armed, NULL, "MSP armed: on|off", cmd_armed, 2, 0),
@@ -337,6 +351,7 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sim_cmds,
 	SHELL_CMD_ARG(btn, NULL, "tag button: short | hold <seconds>", cmd_btn, 2, 1),
 	SHELL_CMD_ARG(search, NULL, "SEARCH command from the app: minutes, 0 stops", cmd_search, 2,
 		      0),
+	SHELL_CMD_ARG(test, NULL, "TEST command from the app: trial alarm, seconds", cmd_test, 2, 0),
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(sim, &sim_cmds, "Cricket DK input simulation", NULL);
 #endif /* CONFIG_CRICKET_DK_SHELL */

@@ -2,6 +2,7 @@
 #include "gatt.h"
 #include "config.h"
 #include "modes.h"
+#include "msp.h"
 #include "pair.h"
 #include "status.h"
 
@@ -9,6 +10,7 @@
 #include <zephyr/bluetooth/gatt.h>
 #include <zephyr/bluetooth/uuid.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/sys/byteorder.h>
 
 LOG_MODULE_REGISTER(gatt, LOG_LEVEL_INF);
 
@@ -20,6 +22,13 @@ static const struct bt_uuid_128 status_uuid = BT_UUID_INIT_128(CRICKET_UUID(0x01
 static const struct bt_uuid_128 control_uuid = BT_UUID_INIT_128(CRICKET_UUID(0x02));
 static const struct bt_uuid_128 settings_uuid = BT_UUID_INIT_128(CRICKET_UUID(0x03));
 static const struct bt_uuid_128 owner_uuid = BT_UUID_INIT_128(CRICKET_UUID(0x04));
+static const struct bt_uuid_128 diag_uuid = BT_UUID_INIT_128(CRICKET_UUID(0x05));
+
+/* Bits of the first byte of the diagnostics characteristic */
+#define DIAG_ANSWERING BIT(0)
+#define DIAG_SWAPPED   BIT(1)
+#define DIAG_GPS_FIX   BIT(2)
+#define DIAG_LEN       14
 
 #define STATUS_OFFSET offsetof(struct cricket_payload, version) /* skip Company ID */
 
@@ -101,6 +110,12 @@ static ssize_t write_control(struct bt_conn *conn, const struct bt_gatt_attr *at
 		}
 		modes_post(EV_CMD_SEARCH, cmd[1]);
 		break;
+	case CRICKET_CMD_TEST:
+		if (len != 2) {
+			return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
+		}
+		modes_post(EV_CMD_TEST, cmd[1]);
+		break;
 	case CRICKET_CMD_DFU:
 		modes_post(EV_DFU, 0);
 		break;
@@ -158,6 +173,33 @@ static ssize_t read_owner(struct bt_conn *conn, const struct bt_gatt_attr *attr,
 	return bt_gatt_attr_read(conn, attr, buf, len, offset, v, n);
 }
 
+/*
+ * Link to the flight controller as the tag sees it, for the setup screen:
+ * flags, GPS satellites (0xFF: no answer), FC type, bytes received and valid
+ * MSP frames since 5 V came. "Bytes but no frames" is a wrong port speed or
+ * function, "no bytes" a wiring or port problem.
+ */
+static ssize_t read_diag(struct bt_conn *conn, const struct bt_gatt_attr *attr, void *buf,
+			 uint16_t len, uint16_t offset)
+{
+	struct msp_diag d;
+	uint8_t v[DIAG_LEN];
+
+	msp_diag(&d);
+	if (!IS_ENABLED(CONFIG_CRICKET_MSP)) {
+		/* DK simulation: the answers come from the buttons or the shell */
+		d.answering = status_flags2() & FLAG2_MSP;
+		memcpy(d.variant, "SIM", 4);
+	}
+	v[0] = (d.answering ? DIAG_ANSWERING : 0) | (d.swapped ? DIAG_SWAPPED : 0) |
+	       (d.gps_sats != UINT8_MAX && d.gps_fix >= 2 && d.gps_sats >= 4 ? DIAG_GPS_FIX : 0);
+	v[1] = d.gps_sats;
+	memcpy(&v[2], d.variant, 4);
+	sys_put_le32(d.rx_bytes, &v[6]);
+	sys_put_le32(d.frames, &v[10]);
+	return bt_gatt_attr_read(conn, attr, buf, len, offset, v, sizeof(v));
+}
+
 BT_GATT_SERVICE_DEFINE(cricket_svc,
 	BT_GATT_PRIMARY_SERVICE(&svc_uuid),
 	BT_GATT_CHARACTERISTIC(&status_uuid.uuid, BT_GATT_CHRC_READ | BT_GATT_CHRC_NOTIFY,
@@ -172,6 +214,8 @@ BT_GATT_SERVICE_DEFINE(cricket_svc,
 			       read_settings, write_settings, NULL),
 	BT_GATT_CHARACTERISTIC(&owner_uuid.uuid, BT_GATT_CHRC_READ, BT_GATT_PERM_READ,
 			       read_owner, NULL, NULL),
+	BT_GATT_CHARACTERISTIC(&diag_uuid.uuid, BT_GATT_CHRC_READ, BT_GATT_PERM_READ_ENCRYPT,
+			       read_diag, NULL, NULL),
 );
 
 void gatt_notify_status(void)

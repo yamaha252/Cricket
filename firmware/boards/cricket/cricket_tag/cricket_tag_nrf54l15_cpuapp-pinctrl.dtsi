@@ -17,6 +17,23 @@
 		};
 	};
 
+	/*
+	 * The same two pads the other way round: msp.c tries this when the FC does
+	 * not answer, so the wires may be soldered either way. UARTE may use any
+	 * pin of its own port (nRF54L15 datasheet, "Pin assignments"), and the
+	 * 1 kOhm in each line limits the current while two outputs face each other.
+	 */
+	uart30_swapped: uart30_swapped {
+		group1 {
+			psels = <NRF_PSEL(UART_TX, 0, 0)>;
+		};
+
+		group2 {
+			psels = <NRF_PSEL(UART_RX, 0, 2)>;
+			bias-pull-up;
+		};
+	};
+
 	/* Without 5 V the FC is unpowered: keep TX disconnected so it does not feed the FC. */
 	uart30_sleep: uart30_sleep {
 		group1 {
