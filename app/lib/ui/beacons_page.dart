@@ -5,6 +5,7 @@ import '../ble/ble.dart';
 import '../protocol/cricket.dart';
 import '../state/beacons.dart';
 import 'beacon_page.dart';
+import 'setup_page.dart';
 import 'widgets.dart';
 
 class BeaconsPage extends StatelessWidget {
@@ -106,20 +107,29 @@ class _BeaconTile extends StatelessWidget {
     final store = Services.of(context).beacons;
     final lost = s.mode.isLost;
     final scheme = Theme.of(context).colorScheme;
+    // A beacon nobody has bonded with yet: one tap starts the setup wizard.
+    final fresh = !mine && s.flags2.unowned && record.reach == Reach.online;
     return Card(
       margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
       color: lost ? scheme.errorContainer : null,
       child: ListTile(
-        onTap: () => Navigator.of(context)
-            .push(MaterialPageRoute(builder: (_) => BeaconPage(id: record.id))),
+        onTap: () => Navigator.of(context).push(MaterialPageRoute(
+            builder: (_) => fresh ? SetupPage(id: record.id) : BeaconPage(id: record.id))),
         leading: SignalBars(rssi: record.fresh ? record.smoothRssi : null),
         title: Row(children: [
           Flexible(child: Text(store.labelOf(record.id), overflow: TextOverflow.ellipsis)),
           const SizedBox(width: 8),
-          if (mine) const Icon(Icons.star, size: 16) else const Text('чужой', style: TextStyle(fontSize: 12)),
+          if (mine)
+            const Icon(Icons.star, size: 16)
+          else
+            Text(fresh ? 'новый — нажмите, чтобы настроить' : 'чужой', style: const TextStyle(fontSize: 12)),
+          if (store.pendingSettings(record.id) != null) ...[
+            const SizedBox(width: 8),
+            const Icon(Icons.schedule_send, size: 16),
+          ],
         ]),
         subtitle: Text([
-          s.mode.label,
+          record.reach == Reach.flying ? 'в полёте или вне связи' : s.mode.label,
           '${(s.batteryMv / 1000).toStringAsFixed(2)} В',
           if (record.smoothRssi != null) '${record.smoothRssi!.round()} дБм',
           if (record.distanceM != null) '≈${formatDistance(record.distanceM!)}',

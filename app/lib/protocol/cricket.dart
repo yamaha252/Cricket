@@ -13,6 +13,7 @@ const String statusUuid = '2083eb8d-7651-438b-b7fb-75aff5da9c01';
 const String controlUuid = '2083eb8d-7651-438b-b7fb-75aff5da9c02';
 const String settingsUuid = '2083eb8d-7651-438b-b7fb-75aff5da9c03';
 const String ownerUuid = '2083eb8d-7651-438b-b7fb-75aff5da9c04';
+const String diagUuid = '2083eb8d-7651-438b-b7fb-75aff5da9c05';
 
 enum BeaconMode {
   onDrone('На дроне'),
@@ -61,13 +62,39 @@ class BeaconFlags {
       ];
 }
 
-/// The 22 bytes after the Company ID: advertising payload and the status
+/// Second flag byte: state the app shows but that is not a mode.
+class BeaconFlags2 {
+  const BeaconFlags2(this.raw);
+  final int raw;
+  bool _bit(int n) => raw & (1 << n) != 0;
+
+  /// The flight controller answers MSP.
+  bool get fcAnswers => _bit(0);
+
+  /// Armed (or motors running without MSP): the radio is quiet unless the RC
+  /// link is lost, so this is seen over GATT and in a flyaway only.
+  bool get flying => _bit(1);
+
+  /// No phone bonded yet: the beacon accepts the first pairing without its button.
+  bool get unowned => _bit(2);
+
+  /// Search mode: advertising every 100 ms.
+  bool get searchMode => _bit(3);
+  bool get trialAlarm => _bit(4);
+
+  /// The quiet alarm was raised only by the missing RC link: unplugging the
+  /// drone's battery ends it.
+  bool get linkWarning => _bit(5);
+}
+
+/// The 23 bytes after the Company ID: advertising payload and the status
 /// characteristic share the same layout.
 class CricketStatus {
   CricketStatus({
     required this.id,
     required this.mode,
     required this.flags,
+    this.flags2 = const BeaconFlags2(0),
     required this.batteryMv,
     required this.txAt1m,
     required this.minutesInMode,
@@ -79,6 +106,7 @@ class CricketStatus {
   final int id;
   final BeaconMode mode;
   final BeaconFlags flags;
+  final BeaconFlags2 flags2;
   final int batteryMv;
   final int txAt1m;
   final int minutesInMode;
@@ -86,7 +114,7 @@ class CricketStatus {
   final int lonE7;
   final int positionAgeS;
 
-  static const int length = 22;
+  static const int length = 23;
 
   /// Parses data that starts with the version byte. Returns null for other
   /// versions or wrong length.
@@ -97,6 +125,7 @@ class CricketStatus {
       id: b.getUint32(1, Endian.little),
       mode: BeaconMode.fromByte(d[5]),
       flags: BeaconFlags(d[6]),
+      flags2: BeaconFlags2(d[22]),
       batteryMv: b.getUint16(7, Endian.little),
       txAt1m: b.getInt8(9),
       minutesInMode: b.getUint16(10, Endian.little),
@@ -131,6 +160,76 @@ class Command {
   /// Search mode: the beacon advertises every 100 ms for [minutes] (it caps
   /// them at 10), 0 ends it.
   static Uint8List search(int minutes) => Uint8List.fromList([0x06, minutes.clamp(0, 255)]);
+
+  /// Trial alarm: the real alarm burst for [seconds] (the beacon caps them at
+  /// 30), 0 stops it. Bonded phone only.
+  static Uint8List trialAlarm(int seconds) => Uint8List.fromList([0x07, seconds.clamp(0, 255)]);
+}
+
+/// Link to the flight controller as the beacon sees it (diagnostics
+/// characteristic, bonded phone only).
+class FcLink {
+  FcLink({
+    required this.answering,
+    required this.pinsSwapped,
+    required this.gpsFix,
+    required this.gpsSats,
+    required this.fcType,
+    required this.rxBytes,
+    required this.frames,
+  });
+
+  final bool answering;
+
+  /// TX and RX are soldered the other way round; the beacon has adapted.
+  final bool pinsSwapped;
+  final bool gpsFix;
+
+  /// Null: the flight controller has not answered the GPS request.
+  final int? gpsSats;
+
+  /// "BTFL", "INAV"; empty when not known.
+  final String fcType;
+  final int rxBytes;
+  final int frames;
+
+  static const int length = 14;
+
+  static FcLink? decode(Uint8List d) {
+    if (d.length < length) return null;
+    final b = ByteData.sublistView(d);
+    return FcLink(
+      answering: d[0] & 1 != 0,
+      pinsSwapped: d[0] & 2 != 0,
+      gpsFix: d[0] & 4 != 0,
+      gpsSats: d[1] == 0xFF ? null : d[1],
+      fcType: String.fromCharCodes(d.sublist(2, 6).where((c) => c >= 0x20 && c < 0x7F)),
+      rxBytes: b.getUint32(6, Endian.little),
+      frames: b.getUint32(10, Endian.little),
+    );
+  }
+
+  String get fcName => switch (fcType) {
+        'BTFL' => 'Betaflight',
+        'INAV' => 'INAV',
+        'SIM' => 'имитация на отладочной плате',
+        '' => 'полётник',
+        _ => fcType,
+      };
+
+  /// What to check when the flight controller does not answer; null when it does.
+  String? get problem {
+    if (answering) return null;
+    if (rxBytes == 0) {
+      return 'От полётника не приходит ни одного байта. Проверьте, что провода TX и RX '
+          'припаяны к площадкам одного UART и что этот порт включён.';
+    }
+    if (frames == 0) {
+      return 'Байты приходят, но это не MSP. На вкладке Ports включите MSP на этом UART, '
+          'скорость 115200, и уберите с него другие функции.';
+    }
+    return 'Полётник отвечал и замолчал. Возможно, он перезагружается.';
+  }
 }
 
 // ---------------------------------------------------------------- settings TLV
@@ -142,6 +241,7 @@ class SettingsKey {
   static const rssi1m = 0x04;
   static const contact = 0x05;
   static const preflightBeep = 0x06;
+  static const linkLost = 0x07;
   static const intervalBase = 0x10; // + mode 0..5
 }
 
@@ -169,6 +269,7 @@ class BeaconSettings {
     this.rssi1m = -59,
     this.contact = '',
     this.preflightBeep = true,
+    this.linkLostS = 30,
     Map<BeaconMode, Intervals>? intervals,
   }) : intervals = intervals ?? {};
 
@@ -178,6 +279,9 @@ class BeaconSettings {
   int rssi1m;
   String contact;
   bool preflightBeep;
+
+  /// Seconds without RC link after a flight that raise the alarm; 0: never.
+  int linkLostS;
   Map<BeaconMode, Intervals> intervals;
 
   static BeaconSettings decode(Uint8List d) {
@@ -201,6 +305,8 @@ class BeaconSettings {
           s.contact = utf8.decode(v, allowMalformed: true);
         case SettingsKey.preflightBeep when len == 1:
           s.preflightBeep = v[0] != 0;
+        case SettingsKey.linkLost when len == 2:
+          s.linkLostS = b.getUint16(0, Endian.little);
         default:
           final m = key - SettingsKey.intervalBase;
           if (m >= 0 && m < intervalModes.length && len == 4) {
@@ -230,6 +336,7 @@ class BeaconSettings {
     rec(SettingsKey.rssi1m, [s8(rssi1m)]);
     rec(SettingsKey.contact, utf8.encode(contact).take(64).toList());
     rec(SettingsKey.preflightBeep, [preflightBeep ? 1 : 0]);
+    rec(SettingsKey.linkLost, [linkLostS & 0xFF, (linkLostS >> 8) & 0xFF]);
     for (var m = 0; m < intervalModes.length; m++) {
       final iv = intervals[intervalModes[m]];
       if (iv == null) continue;
@@ -250,6 +357,9 @@ class BeaconSettings {
       if (p < -40 || p > 8) return 'Мощность: −40…+8 дБм';
     }
     if (rssi1m > 0) return 'RSSI на 1 м должен быть ≤ 0';
+    if (linkLostS != 0 && (linkLostS < 30 || linkLostS > 600)) {
+      return 'Нет связи с пультом: 30…600 с или 0 (выключено)';
+    }
     for (final e in intervals.entries) {
       bool ok(int ms) => ms == 0 || (ms >= 100 && ms <= 10240);
       if (!ok(e.value.codedMs) || !ok(e.value.oneMMs)) {

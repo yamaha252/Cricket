@@ -5,13 +5,15 @@ import 'package:cricket/map/tiles.dart';
 import 'package:cricket/protocol/cricket.dart';
 import 'package:cricket/state/beacons.dart';
 import 'package:cricket/state/locator.dart';
+import 'package:cricket/ui/beacon_settings_page.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 
 void main() {
   test('status payload v2 parses (docs/protocol.md layout)', () {
-    final b = ByteData(22)
+    final b = ByteData(23)
+      ..setUint8(22, 0x01 | 0x08) // FC answers, search mode
       ..setUint8(0, 2)
       ..setUint32(1, 0xDEADBEEF, Endian.little)
       ..setUint8(5, 2) // ALARM
@@ -28,6 +30,9 @@ void main() {
     expect(s.mode.isLost, isTrue);
     expect(s.flags.positionValid, isTrue);
     expect(s.flags.pairingWindow, isTrue);
+    expect(s.flags2.fcAnswers, isTrue);
+    expect(s.flags2.searchMode, isTrue);
+    expect(s.flags2.unowned, isFalse);
     expect(s.batteryMv, 3912);
     expect(s.txAt1m, -59);
     expect(s.minutesInMode, 17);
@@ -37,12 +42,13 @@ void main() {
   });
 
   test('wrong version or short payload is ignored', () {
-    expect(CricketStatus.parse(Uint8List(22)..[0] = 1), isNull);
+    expect(CricketStatus.parse(Uint8List(23)..[0] = 1), isNull);
+    expect(CricketStatus.parse(Uint8List(22)..[0] = 2), isNull); // without the second flag byte
     expect(CricketStatus.parse(Uint8List(10)..[0] = 2), isNull);
   });
 
   test('position age 0xFFFF means no position', () {
-    final d = Uint8List(22)
+    final d = Uint8List(23)
       ..[0] = 2
       ..[6] = 0x04
       ..[20] = 0xFF
@@ -58,6 +64,7 @@ void main() {
       rssi1m: -61,
       contact: '+7 700 000 00 00',
       preflightBeep: false,
+      linkLostS: 300,
       intervals: {BeaconMode.beacon: const Intervals(2000, 4000), BeaconMode.lowBat: const Intervals(10000, 0)},
     );
     expect(s.validate(), isNull);
@@ -67,12 +74,16 @@ void main() {
     expect(d.rssi1m, -61);
     expect(d.contact, '+7 700 000 00 00');
     expect(d.preflightBeep, isFalse);
+    expect(d.linkLostS, 300);
     expect(d.intervals[BeaconMode.beacon]!.oneMMs, 4000);
     expect(d.intervals[BeaconMode.lowBat]!.codedMs, 10000);
   });
 
   test('settings validation mirrors firmware rules', () {
     expect(BeaconSettings(txCoded: 9).validate(), isNotNull);
+    expect(BeaconSettings(linkLostS: 0).validate(), isNull); // the sign is off
+    expect(BeaconSettings(linkLostS: 29).validate(), isNotNull);
+    expect(BeaconSettings(linkLostS: 601).validate(), isNotNull);
     expect(BeaconSettings(intervals: {BeaconMode.alarm: const Intervals(0, 0)}).validate(), isNotNull);
     expect(BeaconSettings(intervals: {BeaconMode.alarm: const Intervals(50, 1000)}).validate(), isNotNull);
   });
@@ -114,6 +125,47 @@ void main() {
     expect(r.first.count, greaterThan(0));
     expect(lonToTileX(0, 1), 1);
     expect(latToTileY(0.0001, 1), 0);
+  });
+
+  test('FC link diagnostics: what to check when the flight controller is silent', () {
+    Uint8List diag(int flags, int sats, String type, int bytes, int frames) {
+      final b = ByteData(14)
+        ..setUint8(0, flags)
+        ..setUint8(1, sats)
+        ..setUint32(6, bytes, Endian.little)
+        ..setUint32(10, frames, Endian.little);
+      for (var i = 0; i < type.length; i++) {
+        b.setUint8(2 + i, type.codeUnitAt(i));
+      }
+      return b.buffer.asUint8List();
+    }
+
+    final ok = FcLink.decode(diag(0x01 | 0x02 | 0x04, 9, 'BTFL', 5000, 120))!;
+    expect(ok.answering, isTrue);
+    expect(ok.pinsSwapped, isTrue);
+    expect(ok.gpsFix, isTrue);
+    expect(ok.gpsSats, 9);
+    expect(ok.fcName, 'Betaflight');
+    expect(ok.problem, isNull);
+
+    final dead = FcLink.decode(diag(0, 0xFF, '', 0, 0))!;
+    expect(dead.gpsSats, isNull);
+    expect(dead.problem, contains('ни одного байта'));
+    expect(FcLink.decode(diag(0, 0xFF, '', 300, 0))!.problem, contains('не MSP'));
+    expect(FcLink.decode(diag(0, 0xFF, 'BTFL', 300, 10))!.problem, contains('замолчал'));
+    expect(FcLink.decode(Uint8List(5)), isNull);
+    expect(Command.trialAlarm(10), [0x07, 10]);
+  });
+
+  test('interval profiles are valid settings and "balance" is the firmware default', () {
+    for (final p in intervalProfiles) {
+      expect(BeaconSettings(intervals: p.intervals).validate(), isNull, reason: p.name);
+      expect(p.matches(p.intervals), isTrue);
+    }
+    final balance = intervalProfiles[1];
+    expect(balance.intervals[BeaconMode.alarm]!.codedMs, 1000); // firmware config.c defaults
+    expect(balance.intervals[BeaconMode.standby]!.oneMMs, 5000);
+    expect(intervalProfiles[0].matches(balance.intervals), isFalse);
   });
 
   test('SEARCH command: code 0x06 and minutes in one byte', () {

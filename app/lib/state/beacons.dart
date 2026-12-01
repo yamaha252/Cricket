@@ -37,6 +37,19 @@ double smoothRssiAfter(double? prev, List<RssiPoint> history, RssiPoint p) {
   return prev == null ? p.rssi.toDouble() : prev * 0.7 + p.rssi * 0.3;
 }
 
+/// Can the beacon be reached for commands and settings right now?
+enum Reach {
+  /// Heard: a connection will work.
+  online,
+
+  /// Last heard on a powered drone and silent since: the radio is off while
+  /// the drone is armed, or the drone has gone out of range.
+  flying,
+
+  /// Not heard for another reason: far away, stored, battery flat.
+  silent,
+}
+
 class BeaconRecord {
   BeaconRecord(this.id);
   final int id;
@@ -61,6 +74,12 @@ class BeaconRecord {
         _ => const Duration(seconds: 4),
       };
   bool get fresh => age < const Duration(seconds: 15) || age < heardWindow;
+
+  Reach get reach => fresh
+      ? Reach.online
+      : status.mode == BeaconMode.onDrone && status.flags.power5v
+          ? Reach.flying
+          : Reach.silent;
 
   /// Packets arrive often enough for the fast reading (search mode is on and
   /// the signal is good).
@@ -123,15 +142,54 @@ class BeaconStore extends ChangeNotifier {
   Future<void>? _starting;
 
   static const _prefsMine = 'mine_beacons';
+  static const _prefsCache = 'settings_cache_';
+  static const _prefsPending = 'settings_pending_';
+
+  /// Settings as last read from each beacon, and changes made while it was
+  /// out of reach that wait to be sent (both as the TLV the beacon takes).
+  final Map<int, Uint8List> _settingsCache = {};
+  final Map<int, Uint8List> _settingsPending = {};
+
+  Uint8List? cachedSettings(int id) => _settingsCache[id];
+  Uint8List? pendingSettings(int id) => _settingsPending[id];
+
+  Future<void> cacheSettings(int id, Uint8List tlv) async {
+    _settingsCache[id] = tlv;
+    final p = await SharedPreferences.getInstance();
+    await p.setString('$_prefsCache$id', base64Encode(tlv));
+  }
+
+  Future<void> setPendingSettings(int id, Uint8List? tlv) async {
+    final p = await SharedPreferences.getInstance();
+    if (tlv == null) {
+      _settingsPending.remove(id);
+      await p.remove('$_prefsPending$id');
+    } else {
+      _settingsPending[id] = tlv;
+      await p.setString('$_prefsPending$id', base64Encode(tlv));
+    }
+    notifyListeners();
+  }
 
   Future<void> _load() async {
     final p = await SharedPreferences.getInstance();
+    for (final k in p.getKeys()) {
+      final cache = k.startsWith(_prefsCache), pending = k.startsWith(_prefsPending);
+      if (!cache && !pending) continue;
+      try {
+        final id = int.parse(k.substring((cache ? _prefsCache : _prefsPending).length));
+        (cache ? _settingsCache : _settingsPending)[id] = base64Decode(p.getString(k)!);
+      } catch (e) {
+        debugPrint('Stored settings $k are damaged: $e');
+      }
+    }
     final s = p.getString(_prefsMine);
-    if (s == null) return;
-    try {
-      (jsonDecode(s) as Map).forEach((k, v) => mine[int.parse(k as String)] = v as String);
-    } catch (e) {
-      debugPrint('Own beacon list is damaged: $e');
+    if (s != null) {
+      try {
+        (jsonDecode(s) as Map).forEach((k, v) => mine[int.parse(k as String)] = v as String);
+      } catch (e) {
+        debugPrint('Own beacon list is damaged: $e');
+      }
     }
     notifyListeners();
   }

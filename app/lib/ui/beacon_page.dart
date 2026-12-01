@@ -8,10 +8,12 @@ import 'package:latlong2/latlong.dart';
 
 import '../app.dart';
 import '../ble/ble.dart';
+import '../ble/pairing.dart';
 import '../protocol/cricket.dart';
 import '../state/beacons.dart';
 import 'beacon_settings_page.dart';
 import 'beacons_page.dart';
+import 'setup_page.dart';
 import 'widgets.dart';
 
 class BeaconPage extends StatefulWidget {
@@ -33,7 +35,6 @@ class _BeaconPageState extends State<BeaconPage> {
   // Search mode (docs/protocol.md, SEARCH): while this page is open the
   // beacon is asked to advertise every 100 ms, so the dial follows the phone.
   static const _searchMinutes = 5;
-  static const _searchNearDbm = -75; // stronger than this, packets do not get lost
   static final _never = DateTime.fromMillisecondsSinceEpoch(0);
   bool _search = true; // wanted by the user
   bool _searchHold = false; // another page owns the GATT link
@@ -42,8 +43,8 @@ class _BeaconPageState extends State<BeaconPage> {
   DateTime _searchTried = _never;
   int _searchFails = 0; // in a row: each next attempt waits twice as long
   String? _searchNote; // why it is not on
-  DateTime? _searchSlowSince; // on by our count, yet packets are sparse
-  int _searchResends = 0; // asked again for that reason, without effect so far
+  DateTime _searchSentAt = _never; // the flag in the advertising follows a little later
+  DateTime _pendingTried = _never; // settings changed while the beacon was out of reach
   Timer? _searchTimer;
 
   @override
@@ -80,34 +81,32 @@ class _BeaconPageState extends State<BeaconPage> {
 
   // ---------------------------------------------------------------- search mode
 
-  /// Switches the beacon's search mode on and renews it a minute before it
-  /// runs out. A failed attempt is repeated after 30 s, then 1, 2 and 4 min:
-  /// each one takes the scanner away for a few seconds.
+  /// Once a second while the beacon is heard: sends settings that were changed
+  /// while it was out of reach, then keeps its search mode on (renewed a minute
+  /// before it runs out, and again when the beacon dropped it: arming, restart).
+  /// A failed attempt is repeated after 30 s, then 1, 2 and 4 min: each one
+  /// takes the scanner away for a few seconds.
   Future<void> _searchTick() async {
-    if (!mounted || !_search || _searchHold || _searchUnsupported || _busy) return;
+    if (!mounted || _searchHold || _busy) return;
     final store = Services.of(context).beacons;
     final r = store.beacons[widget.id];
     if (r == null || r.age > r.heardWindow) return;
     final now = DateTime.now();
-    // The beacon drops search mode by itself when the drone is armed or the
-    // beacon restarts, and nothing in its advertising says so. A strong signal
-    // with sparse packets for 15 s means that, not range: ask again. Twice at
-    // most: a phone whose scanner passes few packets would ask forever.
-    if (r.fast) _searchResends = 0;
-    if (_searchUntil != null &&
-        !r.fast &&
-        _searchResends < 2 &&
-        (r.smoothRssi ?? -127) > _searchNearDbm) {
-      _searchSlowSince ??= now;
-      if (now.difference(_searchSlowSince!) >= const Duration(seconds: 15)) {
-        _searchUntil = null;
-        _searchSlowSince = null;
-        _searchResends++;
-      }
-    } else {
-      _searchSlowSince = null;
+
+    final pending = store.pendingSettings(r.id);
+    if (pending != null && now.difference(_pendingTried) >= const Duration(seconds: 30)) {
+      _pendingTried = now;
+      await _sendPending(pending);
+      return;
     }
-    if (_searchUntil != null && _searchUntil!.difference(now) > const Duration(minutes: 1)) return;
+
+    if (!_search || _searchUnsupported) return;
+    // The beacon says in its advertising whether search mode is on.
+    final on = r.status.flags2.searchMode;
+    if (!on && _searchUntil != null && now.difference(_searchSentAt) > const Duration(seconds: 10)) {
+      _searchUntil = null; // dropped by the beacon
+    }
+    if (on && _searchUntil != null && _searchUntil!.difference(now) > const Duration(minutes: 1)) return;
     if (now.difference(_searchTried) < Duration(seconds: 30 << _searchFails.clamp(0, 3))) return;
     _searchTried = now;
     // The command is open to everyone while the beacon is lost, otherwise it
@@ -135,9 +134,9 @@ class _BeaconPageState extends State<BeaconPage> {
     setState(() {
       if (ok && status == 0) {
         _searchUntil = minutes == 0 ? null : DateTime.now().add(Duration(minutes: minutes));
+        _searchSentAt = DateTime.now();
         _searchNote = null;
         _searchFails = 0;
-        _searchSlowSince = null;
       } else if (minutes == 0) {
         _searchNote = null; // it runs out by itself
       } else if (status == 6) {
@@ -152,13 +151,31 @@ class _BeaconPageState extends State<BeaconPage> {
     });
   }
 
+  /// Settings saved on the phone while the beacon was out of reach.
+  Future<void> _sendPending(Uint8List tlv) async {
+    final store = Services.of(context).beacons;
+    int? status;
+    final ok = await _withLink(() async {
+      status = await Ble.instance.write(settingsUuid, tlv);
+      if (status == 0) await store.cacheSettings(widget.id, await Ble.instance.read(settingsUuid));
+    }, quiet: true);
+    if (!mounted) return;
+    if (ok && status == 0) {
+      await store.setPendingSettings(widget.id, null);
+      if (mounted) showSnack(context, 'Отложенные настройки отправлены маячку');
+    } else if (ok) {
+      // The beacon refused them: keeping them would repeat the refusal forever.
+      await store.setPendingSettings(widget.id, null);
+      if (mounted) showSnack(context, 'Маячок не принял отложенные настройки: ${gattStatusText(status ?? -1)}');
+    }
+  }
+
   void _setSearch(bool on) {
     setState(() {
       _search = on;
       _searchNote = null;
       _searchTried = _never;
       _searchFails = 0;
-      _searchResends = 0;
     });
     if (!on && _searchUntil != null && !_busy) {
       _searchUntil = null;
@@ -170,14 +187,41 @@ class _BeaconPageState extends State<BeaconPage> {
     if (_searchUnsupported) return 'Прошивка маячка его не поддерживает';
     if (!_search) return 'Выключен: маячок шлёт пакеты редко, показания запаздывают';
     if (_searchNote != null) return _searchNote!;
-    // Past the end without a renewal (the beacon went silent): it is off again.
-    if (_searchUntil == null || _searchUntil!.isBefore(DateTime.now())) {
-      return r.age > r.heardWindow ? 'Включится, когда маячок будет слышен' : 'Включается…';
-    }
-    if (r.fast) return 'Маячок шлёт пакеты 10 раз в секунду';
-    return (r.smoothRssi ?? -127) > _searchNearDbm
-        ? 'Включён, но пакеты доходят редко'
+    // the flag below is from the last packet: says nothing once the beacon is silent
+    if (r.age > r.heardWindow) return 'Включится, когда маячок будет слышен';
+    if (!r.status.flags2.searchMode) return 'Включается…';
+    return r.fast
+        ? 'Маячок шлёт пакеты 10 раз в секунду'
         : 'Включён, но пакеты доходят редко: сигнал слабый';
+  }
+
+  /// What is going on with the beacon, in words: shown above everything else.
+  (IconData, Color, String) _headline(BeaconRecord r, bool pending) {
+    final s = r.status;
+    final scheme = Theme.of(context).colorScheme;
+    if (r.reach == Reach.flying) {
+      return (Icons.flight_takeoff, scheme.outline,
+          'В полёте или вне связи ${formatAge(r.age)}. Пока дрон заармлен, радио маячка молчит: команды и настройки недоступны');
+    }
+    if (r.reach == Reach.silent) {
+      return (Icons.sensors_off, scheme.outline, 'Не слышен ${formatAge(r.age)}: команды и настройки недоступны');
+    }
+    if (s.flags2.linkWarning) {
+      return (Icons.settings_remote, Colors.orange,
+          'Чирикает: после полёта нет связи с пультом. Отключите аккумулятор дрона — замолчит. Иначе через минуту начнётся громкая тревога');
+    }
+    if (s.mode.isLost) {
+      return (Icons.warning_amber, scheme.error,
+          '${s.mode == BeaconMode.escalate ? 'Тревога начинается' : 'Потерян'} ${modeDuration(s)} назад${s.flags.beeping ? ', пищит' : ''}');
+    }
+    if (s.flags2.trialAlarm) return (Icons.volume_up, Colors.orange, 'Идёт пробная тревога');
+    if (pending) return (Icons.schedule_send, Colors.orange, 'На связи. Отложенные настройки сейчас отправятся');
+    if (s.mode == BeaconMode.onDrone) {
+      return (Icons.check_circle, Colors.green,
+          s.flags2.fcAnswers ? 'На дроне, полётник отвечает' : 'На дроне, полётник не отвечает по MSP');
+    }
+    if (s.mode == BeaconMode.lowBat) return (Icons.battery_alert, Colors.orange, 'Батарея маячка садится: писк выключен');
+    return (Icons.check_circle, Colors.green, 'На связи, ждёт');
   }
 
   // ---------------------------------------------------------------- GATT actions
@@ -257,28 +301,10 @@ class _BeaconPageState extends State<BeaconPage> {
     final r = store.beacons[widget.id];
     if (r == null) return;
     await _withLink(() async {
-      if (await Ble.instance.bondState(r.address) != 'bonded') {
-        // The bond broadcast did not reach the app on a Pixel 7 Pro (DK test
-        // 2026-11-30) although Android had bonded: poll the bond state too.
-        var settled = false;
-        final bonded = Future.any<Map>([
-          Ble.instance.connStream
-              .where((e) => e['event'] == 'bond' && e['address'] == r.address)
-              .firstWhere((e) => e['bond'] != 'bonding'),
-          _pollBond(r.address, () => settled),
-        ]).timeout(const Duration(seconds: 40)).whenComplete(() => settled = true);
-        bonded.ignore(); // errors are handled by the await below
-        if (!await Ble.instance.createBond(r.address)) {
-          settled = true;
-          throw BleException('Телефон не начал привязку');
-        }
-        final e = await bonded;
-        if (e['bond'] != 'bonded') {
-          throw BleException(e['status'] == forgottenStatus
-              ? 'Привязка не прошла: $forgottenText'
-              : 'Привязка отклонена: окно привязки закрыто?');
-        }
-      }
+      await bondWithBeacon(r.address,
+          alive: () => mounted,
+          forgotten: r.status.flags2.unowned,
+          onStale: () => showSnack(context, staleHintText));
       if (!mounted) return;
       final label = await _askLabel(store.labelOf(widget.id));
       // Cancelled or left empty: keep the current name, never a blank one.
@@ -288,25 +314,6 @@ class _BeaconPageState extends State<BeaconPage> {
       _searchTried = _never; // the bond opens search mode: try now
       _searchFails = 0;
     });
-  }
-
-  /// Completes like a bond event once Android reports the bond as made, or as
-  /// gone again after it was in progress (pairing refused or cancelled).
-  /// Stops polling once [settled] says the answer came another way.
-  Future<Map> _pollBond(String address, bool Function() settled) async {
-    var started = false;
-    for (var i = 0; i < 80 && mounted && !settled(); i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-      if (settled()) break;
-      final s = await Ble.instance.bondState(address);
-      if (s == 'bonded') return {'bond': s};
-      if (s == 'bonding') {
-        started = true;
-      } else if (started) {
-        return {'bond': s};
-      }
-    }
-    return Completer<Map>().future; // leave it to the timeout
   }
 
   Future<String?> _askLabel(String initial) {
@@ -371,6 +378,7 @@ class _BeaconPageState extends State<BeaconPage> {
             padding: const EdgeInsets.all(12),
             children: [
               if (_busy) const LinearProgressIndicator(),
+              _headlineCard(r, store.pendingSettings(r.id) != null),
               _HotCold(
                 record: r,
                 sound: _sound,
@@ -388,6 +396,34 @@ class _BeaconPageState extends State<BeaconPage> {
         );
       },
     );
+  }
+
+  Widget _headlineCard(BeaconRecord r, bool pending) {
+    final (icon, color, text) = _headline(r, pending);
+    final scheme = Theme.of(context).colorScheme;
+    return Card(
+      color: r.status.mode.isLost && r.reach == Reach.online ? scheme.errorContainer : null,
+      child: ListTile(
+        leading: Icon(icon, color: color),
+        title: Text(text),
+        subtitle: pending && r.reach != Reach.online
+            ? const Text('Изменённые настройки сохранены в телефоне и отправятся, когда маячок будет на связи')
+            : null,
+      ),
+    );
+  }
+
+  Future<void> _openSetup(BeaconRecord r, {int step = 0}) async {
+    if (_connected != null) {
+      await Ble.instance.disconnect();
+      _connected = null;
+    }
+    if (!mounted) return;
+    _searchHold = true;
+    await Navigator.of(context)
+        .push(MaterialPageRoute(builder: (_) => SetupPage(id: r.id, initialStep: step)));
+    _searchHold = false;
+    _searchTried = _never;
   }
 
   Widget _trackCard(Services services, BeaconRecord r) {
@@ -483,7 +519,9 @@ class _BeaconPageState extends State<BeaconPage> {
     final store = Services.of(context).beacons;
     final s = r.status;
     final pairingOpen = s.flags.pairingWindow;
-    final b = _busy;
+    // Commands need a connection: not while the beacon is silent (in flight,
+    // out of range). Settings open anyway and keep the changes for later.
+    final b = _busy || r.reach != Reach.online;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(12),
@@ -501,7 +539,13 @@ class _BeaconPageState extends State<BeaconPage> {
               FilledButton(
                   onPressed: b ? null : () => _command(Command.silence(), 'Тревога выключена'),
                   child: const Text('Выключить тревогу')),
-            if (!mine || pairingOpen)
+            if (!mine && (s.flags2.unowned || pairingOpen))
+              FilledButton.icon(
+                icon: const Icon(Icons.auto_fix_high),
+                onPressed: b ? null : () => _openSetup(r),
+                label: const Text('Настроить новый маячок'),
+              )
+            else if (!mine || pairingOpen)
               FilledButton.tonalIcon(
                 icon: const Icon(Icons.link),
                 onPressed: b ? null : _pair,
@@ -511,7 +555,7 @@ class _BeaconPageState extends State<BeaconPage> {
               OutlinedButton.icon(
                 icon: const Icon(Icons.tune),
                 label: const Text('Настройки маячка'),
-                onPressed: b
+                onPressed: _busy
                     ? null
                     : () async {
                         // The settings page opens its own link.
@@ -522,8 +566,9 @@ class _BeaconPageState extends State<BeaconPage> {
                         if (!mounted) return;
                         _searchHold = true;
                         await Navigator.of(context).push(MaterialPageRoute(
-                            builder: (_) => BeaconSettingsPage(address: r.address, title: store.labelOf(r.id))));
+                            builder: (_) => BeaconSettingsPage(id: r.id, title: store.labelOf(r.id))));
                         _searchHold = false;
+                        _searchTried = _never;
                       },
               ),
             if (mine) OutlinedButton(onPressed: b ? null : _readContact, child: const Text('Контакт')),
