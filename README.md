@@ -37,7 +37,7 @@
 | Документ | Содержание |
 |---|---|
 | [docs/requirements.md](docs/requirements.md) | требования |
-| [docs/decisions.md](docs/decisions.md) | журнал решений с причинами (D-1…D-45) |
+| [docs/decisions.md](docs/decisions.md) | журнал решений с причинами (D-1…D-49) |
 | [docs/concept.md](docs/concept.md) | архитектура, режимы, признаки падения, радио, энергобюджет |
 | [docs/protocol.md](docs/protocol.md) | реклама Cricket, интервалы по режимам, сервис GATT, команды, привязка |
 | [docs/components.md](docs/components.md) | компоненты, коды LCSC, номиналы, требования к антенне, масса |
@@ -45,6 +45,7 @@
 | [docs/cost.md](docs/cost.md) | себестоимость: сравнение вариантов заказа, расчёты заводов, сборка своими руками, оценка по тиражам |
 | [docs/module-options.md](docs/module-options.md) | радиомодули со склада JLCPCB и голый nRF54L10 (отклонены) |
 | [docs/app.md](docs/app.md) | своё приложение, сети Find My и Find Hub |
+| [docs/quickstart.md](docs/quickstart.md) | памятка пользователя: установка на дрон, полётник, мастер настройки, кнопка |
 | [docs/setup.md](docs/setup.md) | окружение разработки |
 
 ## Состав репозитория
