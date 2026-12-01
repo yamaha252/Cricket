@@ -168,6 +168,28 @@ void main() {
     expect(intervalProfiles[0].matches(balance.intervals), isFalse);
   });
 
+  test('battery in per cent and in words', () {
+    expect(batteryPercent(0), isNull); // the DK does not measure it
+    expect(batteryPercent(4250), 100);
+    expect(batteryPercent(4200), 100);
+    expect(batteryPercent(3900), 62);
+    expect(batteryPercent(3850), inInclusiveRange(52, 53));
+    expect(batteryPercent(3700), 22); // the preflight "low" threshold of the firmware
+    expect(batteryPercent(3300), 0);
+    expect(batteryPercent(3000), 0);
+    for (var mv = 3300; mv < 4200; mv += 10) {
+      expect(batteryPercent(mv + 10)! >= batteryPercent(mv)!, isTrue, reason: '$mv');
+    }
+    CricketStatus st(int mv, int flags) => CricketStatus(
+        id: 1, mode: BeaconMode.standby, flags: BeaconFlags(flags), batteryMv: mv, txAt1m: -59,
+        minutesInMode: 0, latE7: 0, lonE7: 0, positionAgeS: 0xFFFF);
+    expect(batteryText(st(3900, 0)), '62 % (3.90 В)');
+    expect(batteryText(st(4180, 0x02)), 'заряжается (4.18 В)'); // the voltage says nothing then
+    expect(batteryText(st(0, 0)), 'не измеряется');
+    expect(const BeaconFlags2(0x40).preflightLow, isTrue);
+    expect(const BeaconFlags2(0x3F).preflightLow, isFalse);
+  });
+
   test('SEARCH command: code 0x06 and minutes in one byte', () {
     expect(Command.search(5), [0x06, 5]);
     expect(Command.search(0), [0x06, 0]);

@@ -16,6 +16,7 @@ import '../state/nav.dart';
 import 'beacon_settings_page.dart';
 import 'beacons_page.dart';
 import 'setup_page.dart';
+import 'signals_page.dart';
 import 'widgets.dart';
 
 class BeaconPage extends StatefulWidget {
@@ -219,8 +220,16 @@ class _BeaconPageState extends State<BeaconPage> {
     if (s.flags2.trialAlarm) return (Icons.volume_up, Colors.orange, 'Идёт пробная тревога');
     if (pending) return (Icons.schedule_send, Colors.orange, 'На связи. Отложенные настройки сейчас отправятся');
     if (s.mode == BeaconMode.onDrone) {
-      return (Icons.check_circle, Colors.green,
-          s.flags2.fcAnswers ? 'На дроне, полётник отвечает' : 'На дроне, полётник не отвечает по MSP');
+      // The preflight check in words: what its beeps said.
+      if (s.flags2.preflightLow) {
+        return (Icons.battery_alert, Colors.orange,
+            'Батарея маячка разряжена. Подержите дрон включённым: она заряжается от него${s.flags2.fcAnswers ? '' : '. Полётник не отвечает'}');
+      }
+      if (!s.flags2.fcAnswers) {
+        return (Icons.report_problem, Colors.orange,
+            'На дроне, но полётник не отвечает: проверьте провода и MSP на порту');
+      }
+      return (Icons.check_circle, Colors.green, 'Готов к полёту: батарея маячка в порядке, полётник отвечает');
     }
     if (s.mode == BeaconMode.lowBat) return (Icons.battery_alert, Colors.orange, 'Батарея маячка садится: писк выключен');
     return (Icons.check_circle, Colors.green, 'На связи, ждёт');
@@ -365,6 +374,12 @@ class _BeaconPageState extends State<BeaconPage> {
           appBar: AppBar(
             title: Text(store.labelOf(r.id)),
             actions: [
+              IconButton(
+                tooltip: 'Что значит сигнал',
+                icon: const Icon(Icons.help_outline),
+                onPressed: () => Navigator.of(context)
+                    .push(MaterialPageRoute(builder: (_) => const SignalsPage())),
+              ),
               if (mine)
                 IconButton(
                   tooltip: 'Переименовать',
@@ -573,7 +588,7 @@ class _BeaconPageState extends State<BeaconPage> {
     final rows = <(String, String)>[
       ('ID', s.idHex),
       ('Режим', '${s.mode.label}, ${modeDuration(s)}'),
-      ('Батарея', '${(s.batteryMv / 1000).toStringAsFixed(2)} В'),
+      ('Батарея', batteryText(s)),
       ('Радио', '${phyLabel(r)} · пакетов Coded ${r.codedPackets}, 1M ${r.oneMPackets}, сейчас ${r.packetRate.toStringAsFixed(1)} в секунду'),
       ('RSSI на 1 м', '${s.txAt1m} дБм'),
       ('Флаги', s.flags.describe().isEmpty ? '—' : s.flags.describe().join(', ')),
@@ -587,7 +602,7 @@ class _BeaconPageState extends State<BeaconPage> {
       clipBehavior: Clip.antiAlias,
       child: ExpansionTile(
         title: const Text('Подробности'),
-        subtitle: Text('${s.mode.label} · батарея ${(s.batteryMv / 1000).toStringAsFixed(2)} В'),
+        subtitle: Text('${s.mode.label} · батарея ${batteryText(s)}'),
         shape: const Border(),
         childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
         children: [

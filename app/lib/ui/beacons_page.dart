@@ -159,7 +159,7 @@ class _BeaconTile extends StatelessWidget {
         ]),
         subtitle: Text([
           record.reach == Reach.flying ? 'в полёте или вне связи' : s.mode.label,
-          '${(s.batteryMv / 1000).toStringAsFixed(2)} В',
+          if (batteryPercent(s.batteryMv) != null) s.flags.charging ? 'заряжается' : '${batteryPercent(s.batteryMv)} %',
           if (record.fresh && record.smoothRssi != null) '${record.smoothRssi!.round()} дБм',
           if (record.fresh && record.distanceM != null) formatNear(record.distanceM!),
           if (phyLabel(record).isNotEmpty) phyLabel(record), // empty until heard in this run

@@ -85,6 +85,10 @@ class BeaconFlags2 {
   /// The quiet alarm was raised only by the missing RC link: unplugging the
   /// drone's battery ends it.
   bool get linkWarning => _bit(5);
+
+  /// The beacon's battery was low when the drone was powered (three long
+  /// beeps at the preflight check) and has not charged up since.
+  bool get preflightLow => _bit(6);
 }
 
 /// The 23 bytes after the Company ID: advertising payload and the status
@@ -139,6 +143,36 @@ class CricketStatus {
   double get lat => latE7 / 1e7;
   double get lon => lonE7 / 1e7;
   String get idHex => formatId(id);
+}
+
+/// Charge of the beacon's 1S Li-Po by its resting voltage, per cent; null
+/// when the board does not measure it (0 mV). Typical discharge curve under a
+/// light load, with 0 % at the 3.3 V where the beacon is about to shut down;
+/// not calibrated on the tag's own cell.
+int? batteryPercent(int mv) {
+  if (mv <= 0) return null;
+  const curve = [
+    (4200, 100), (4100, 90), (4000, 78), (3900, 62), (3800, 43), (3750, 32),
+    (3700, 22), (3650, 14), (3600, 9), (3500, 4), (3300, 0), //
+  ];
+  if (mv >= curve.first.$1) return 100;
+  for (var i = 1; i < curve.length; i++) {
+    final (v1, p1) = curve[i];
+    if (mv >= v1) {
+      final (v0, p0) = curve[i - 1];
+      return (p1 + (p0 - p1) * (mv - v1) / (v0 - v1)).round();
+    }
+  }
+  return 0;
+}
+
+/// The battery in words: «62 %», «заряжается» while the drone charges it (the
+/// voltage then says nothing about the charge), «не измеряется».
+String batteryText(CricketStatus s) {
+  final p = batteryPercent(s.batteryMv);
+  if (p == null) return 'не измеряется';
+  final volts = '${(s.batteryMv / 1000).toStringAsFixed(2)} В';
+  return s.flags.charging ? 'заряжается ($volts)' : '$p % ($volts)';
 }
 
 String formatId(int id) => id.toRadixString(16).toUpperCase().padLeft(8, '0');

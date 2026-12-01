@@ -12,6 +12,7 @@ import '../ble/ble.dart';
 import '../ble/pairing.dart';
 import '../protocol/cricket.dart';
 import '../state/beacons.dart';
+import 'signals_page.dart';
 import 'widgets.dart';
 
 class SetupPage extends StatefulWidget {
@@ -413,6 +414,15 @@ class _SetupPageState extends State<SetupPage> {
   Widget _testStep(BeaconRecord r) => Column(children: [
         _note('Пробная тревога звучит так же, как настоящая после падения. '
             'Пока маячок заряжается от полётника, громкость ниже полной.'),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            icon: const Icon(Icons.help_outline),
+            label: const Text('Что значит каждый сигнал'),
+            onPressed: () =>
+                Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SignalsPage())),
+          ),
+        ),
         Padding(
           padding: const EdgeInsets.only(top: 8),
           child: Wrap(spacing: 8, runSpacing: 4, children: [
