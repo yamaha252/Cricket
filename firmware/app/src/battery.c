@@ -25,6 +25,13 @@ int battery_init(void)
 	return adc_channel_setup_dt(&ch);
 }
 
+static int sim_mv; /* battery_sim() */
+
+void battery_sim(int mv)
+{
+	sim_mv = mv;
+}
+
 int battery_mv(void)
 {
 	int16_t raw;
@@ -34,6 +41,9 @@ int battery_mv(void)
 		.buffer_size = sizeof(raw),
 	};
 
+	if (sim_mv) {
+		return sim_mv;
+	}
 	adc_sequence_init_dt(&ch, &seq);
 	if (adc_read_dt(&ch, &seq)) {
 		return 0;
@@ -53,9 +63,16 @@ int battery_init(void)
 	return 0;
 }
 
+static int sim_mv; /* battery_sim() */
+
+void battery_sim(int mv)
+{
+	sim_mv = mv;
+}
+
 int battery_mv(void)
 {
-	return 0;
+	return sim_mv;
 }
 
 #endif

@@ -38,6 +38,7 @@
 #include "status.h"
 #include "wdog.h"
 
+#include <zephyr/drivers/hwinfo.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/logging/log_ctrl.h>
@@ -64,6 +65,8 @@ LOG_MODULE_REGISTER(modes, LOG_LEVEL_INF);
 #define PREFLIGHT_GAP_MS    (2500)
 #define PREFLIGHT_LOW_MV    3700  /* less is not enough for a long alarm */
 #define LOW_BAT_MV          3400
+#define WAKE_FULL_MV        3950  /* charge told at wake-up: three beeps from here (about 70 %) */
+#define WAKE_HALF_MV        3800  /* two from here (about 40 %), one down to PREFLIGHT_LOW_MV */
 #define TEST_ALARM_MAX_S    30
 #define TEST_ALARM_GAP_MS   2000  /* between the bursts of the trial alarm */
 #define CRITICAL_BAT_MV     3200
@@ -102,6 +105,7 @@ static bool vin_lost_flying;
 static uint16_t pre_vin_mv;   /* tag battery before 5 V came, for the preflight check */
 static uint16_t mv_without_vin; /* last battery reading while not charging */
 static uint8_t preflight_step;
+static bool preflight_low;    /* the battery was low at the last preflight check */
 static bool link_escalate;    /* ESCALATE raised only by the missing RC link */
 static int64_t test_until;    /* trial alarm from the app runs until then, 0: off */
 
@@ -163,8 +167,9 @@ static void update_radio(void)
 /* State that the app shows but that is no mode: second flag byte. True if it changed. */
 static bool sync_flags2(void)
 {
-	uint8_t all = FLAG2_MSP | FLAG2_FLYING | FLAG2_LINK_WARN | FLAG2_TEST;
+	uint8_t all = FLAG2_MSP | FLAG2_FLYING | FLAG2_LINK_WARN | FLAG2_TEST | FLAG2_PRE_LOW;
 	uint8_t set = (inputs_vin_present() && msp_fresh() ? FLAG2_MSP : 0) |
+		      (inputs_vin_present() && preflight_low ? FLAG2_PRE_LOW : 0) |
 		      (mode == MODE_ON_DRONE && flying() ? FLAG2_FLYING : 0) |
 		      (link_escalate ? FLAG2_LINK_WARN : 0) | (test_until ? FLAG2_TEST : 0);
 
@@ -378,6 +383,27 @@ static void msp_changed(uint8_t bits)
 	}
 }
 
+/*
+ * Out of storage by the button: the owner wants to know that the tag is alive
+ * and whether it needs charging before the flight. A long beep, then the
+ * charge: three, two or one short; three long ones if it is too low for a
+ * long alarm (the same signal as at the preflight check).
+ */
+static void wake_signal(void)
+{
+	int mv = battery_mv();
+
+	LOG_INF("woken by the button, battery %d mV", mv);
+	if (mv <= 0) {
+		buzzer_play(BUZZ_WAKE0, 0);
+	} else if (mv < PREFLIGHT_LOW_MV) {
+		buzzer_play(BUZZ_LOW_BATT, 0);
+	} else {
+		buzzer_play(mv >= WAKE_FULL_MV ? BUZZ_WAKE3 : mv >= WAKE_HALF_MV ? BUZZ_WAKE2 : BUZZ_WAKE1,
+			    0);
+	}
+}
+
 static void handle(enum mode_event ev, uint8_t arg)
 {
 	if (mode == MODE_SHIP) {
@@ -413,6 +439,9 @@ static void handle(enum mode_event ev, uint8_t arg)
 	case EV_PAIRED:
 		buzzer_play(BUZZ_TEST, 0);
 		break;
+	case EV_WAKE:
+		wake_signal();
+		break;
 	case EV_BTN_HOLD8:
 		if (inputs_vin_present()) {
 			/* 5 V would wake it at once; storage mode is for a beacon off the drone */
@@ -439,6 +468,7 @@ static void handle(enum mode_event ev, uint8_t arg)
 		}
 		/* Forget the last flight: until MSP answers the drone counts as disarmed */
 		pre_vin_mv = mv_without_vin > 0 ? mv_without_vin : MAX(battery_mv(), 0);
+		preflight_low = false;
 		pair_open_if_unowned();
 		armed = false;
 		msp = 0;
@@ -567,7 +597,15 @@ static void preflight_fn(struct k_work *w)
 	bool no_msp = (IS_ENABLED(CONFIG_CRICKET_MSP) || IS_ENABLED(CONFIG_CRICKET_DK_SIM)) &&
 		      !msp_fresh();
 
-	if (mode != MODE_ON_DRONE || flying() || !config_preflight()) {
+	if (mode != MODE_ON_DRONE || flying()) {
+		return;
+	}
+	/* the app shows the result even when the beep is switched off */
+	if (preflight_step == 0 && low != preflight_low) {
+		preflight_low = low;
+		publish();
+	}
+	if (!config_preflight()) {
 		return;
 	}
 	if (preflight_step == 0) {
@@ -603,6 +641,11 @@ static void check_battery(int64_t now)
 	}
 	status_set_battery(mv);
 	if (inputs_vin_present()) {
+		if (preflight_low && inputs_charge_done()) {
+			LOG_INF("battery charged");
+			preflight_low = false;
+			publish();
+		}
 		return; /* charging: no reason to save the battery */
 	}
 	mv_without_vin = mv;
@@ -719,6 +762,10 @@ int modes_init(void)
 		k_work_reschedule(&preflight_work, K_MSEC(PREFLIGHT_DELAY_MS));
 	} else {
 		enter(MODE_STANDBY);
+		/* a battery being connected stays quiet (D-12); the button out of storage does not */
+		if (wdog_reset_cause() & RESET_LOW_POWER_WAKE) {
+			modes_post(EV_WAKE, 0);
+		}
 	}
 	return 0;
 }

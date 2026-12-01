@@ -16,6 +16,11 @@ enum buzz_pattern {
 	BUZZ_BYE,    /* falling double beep before SHIP */
 	BUZZ_LOW_BATT, /* three long beeps: tag battery low at preflight */
 	BUZZ_NO_MSP, /* two long beeps: flight controller does not answer MSP */
+	/* Woken from storage by the button: a long beep, then the charge as short ones */
+	BUZZ_WAKE0,  /* battery not measured */
+	BUZZ_WAKE1,  /* one short: enough for a flight, charge soon */
+	BUZZ_WAKE2,  /* two short: about half */
+	BUZZ_WAKE3,  /* three short: full */
 };
 
 int buzzer_init(void);

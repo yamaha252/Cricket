@@ -22,6 +22,7 @@ enum mode_event {
 	EV_CMD_TEST, /* arg: seconds of the trial alarm, 0 stops */
 	EV_DFU,      /* open the firmware update window; arg 1: from the button */
 	EV_PAIRED,   /* a phone bonded */
+	EV_WAKE,     /* woken from storage by the button: say hello and the charge */
 };
 
 /* EV_MSP argument bits, from MSP_STATUS and MSP_RAW_GPS (msp.c) */

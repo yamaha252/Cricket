@@ -48,12 +48,18 @@ PATTERN(p_find, true, true, {200, 300});
 PATTERN(p_bye, false, true, {150, 100}, {300, 0});
 PATTERN(p_low_batt, false, true, {400, 200}, {400, 200}, {400, 0});
 PATTERN(p_no_msp, false, false, {400, 200}, {400, 0});
+PATTERN(p_wake0, false, true, {300, 0});
+PATTERN(p_wake1, false, true, {300, 400}, {60, 0});
+PATTERN(p_wake2, false, true, {300, 400}, {60, 150}, {60, 0});
+PATTERN(p_wake3, false, true, {300, 400}, {60, 150}, {60, 150}, {60, 0});
 
 static const struct pattern *patterns[] = {
 	[BUZZ_OFF] = NULL,     [BUZZ_TEST] = &p_test,     [BUZZ_ACK] = &p_ack,
 	[BUZZ_CHIRP] = &p_chirp, [BUZZ_ALARM] = &p_alarm, [BUZZ_BEACON] = &p_beacon,
 	[BUZZ_FIND] = &p_find, [BUZZ_BYE] = &p_bye,
 	[BUZZ_LOW_BATT] = &p_low_batt, [BUZZ_NO_MSP] = &p_no_msp,
+	[BUZZ_WAKE0] = &p_wake0, [BUZZ_WAKE1] = &p_wake1,
+	[BUZZ_WAKE2] = &p_wake2, [BUZZ_WAKE3] = &p_wake3,
 };
 
 static const char *const names[] = {
@@ -61,6 +67,8 @@ static const char *const names[] = {
 	[BUZZ_CHIRP] = "chirp",    [BUZZ_ALARM] = "alarm",   [BUZZ_BEACON] = "beacon",
 	[BUZZ_FIND] = "find",      [BUZZ_BYE] = "bye",
 	[BUZZ_LOW_BATT] = "low battery", [BUZZ_NO_MSP] = "no MSP",
+	[BUZZ_WAKE0] = "awake", [BUZZ_WAKE1] = "awake, charge 1 of 3",
+	[BUZZ_WAKE2] = "awake, charge 2 of 3", [BUZZ_WAKE3] = "awake, charge 3 of 3",
 };
 
 static const struct pattern *cur;

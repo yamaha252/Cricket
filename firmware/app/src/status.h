@@ -36,6 +36,7 @@ enum cricket_mode {
 #define FLAG2_SEARCH    BIT(3) /* search mode: advertising every 100 ms */
 #define FLAG2_TEST      BIT(4) /* trial alarm running */
 #define FLAG2_LINK_WARN BIT(5) /* ESCALATE only for the missing RC link: unplugging the battery ends it */
+#define FLAG2_PRE_LOW   BIT(6) /* the tag battery was low when 5 V came, and has not charged up since */
 
 struct cricket_payload {
 	uint16_t company;

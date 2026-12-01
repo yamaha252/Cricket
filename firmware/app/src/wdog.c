@@ -13,6 +13,13 @@ LOG_MODULE_REGISTER(wdog, LOG_LEVEL_INF);
 static const struct device *const wdt = DEVICE_DT_GET(DT_ALIAS(watchdog0));
 static int channel = -1;
 
+static uint32_t reset_cause;
+
+uint32_t wdog_reset_cause(void)
+{
+	return reset_cause;
+}
+
 int wdog_init(void)
 {
 	struct wdt_timeout_cfg cfg = {
@@ -22,6 +29,7 @@ int wdog_init(void)
 	uint32_t cause;
 
 	if (hwinfo_get_reset_cause(&cause) == 0) {
+		reset_cause = cause;
 		if (cause & RESET_WATCHDOG) {
 			LOG_WRN("previous reset by the watchdog");
 		}

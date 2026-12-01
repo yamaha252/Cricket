@@ -7,6 +7,7 @@
  * 5 V presence, the MSP armed state and an accelerometer impact.
  */
 #include "inputs.h"
+#include "battery.h"
 #include "modes.h"
 
 #include <zephyr/drivers/gpio.h>
@@ -341,6 +342,27 @@ static int cmd_test(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+static int cmd_batt(const struct shell *sh, size_t argc, char **argv)
+{
+	char *end;
+	unsigned long mv = strtoul(argv[1], &end, 10);
+
+	if (*end || end == argv[1] || mv > 5000) {
+		shell_error(sh, "sim batt <mV>, 0: not measured");
+		return -EINVAL;
+	}
+	LOG_INF("sim: battery %lu mV", mv);
+	battery_sim(mv);
+	return 0;
+}
+
+static int cmd_wake(const struct shell *sh, size_t argc, char **argv)
+{
+	LOG_INF("sim: woken from storage by the button");
+	modes_post(EV_WAKE, 0);
+	return 0;
+}
+
 SHELL_STATIC_SUBCMD_SET_CREATE(sim_cmds,
 	SHELL_CMD_ARG(vin, NULL, "5 V from the flight controller: on|off", cmd_vin, 2, 0),
 	SHELL_CMD_ARG(armed, NULL, "MSP armed: on|off", cmd_armed, 2, 0),
@@ -352,6 +374,9 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sim_cmds,
 	SHELL_CMD_ARG(search, NULL, "SEARCH command from the app: minutes, 0 stops", cmd_search, 2,
 		      0),
 	SHELL_CMD_ARG(test, NULL, "TEST command from the app: trial alarm, seconds", cmd_test, 2, 0),
+	SHELL_CMD_ARG(batt, NULL, "tag battery voltage, mV (0: not measured)", cmd_batt, 2, 0),
+	SHELL_CMD_ARG(wake, NULL, "wake-up from storage by the button: hello and charge beeps", cmd_wake,
+		      1, 0),
 	SHELL_SUBCMD_SET_END);
 SHELL_CMD_REGISTER(sim, &sim_cmds, "Cricket DK input simulation", NULL);
 #endif /* CONFIG_CRICKET_DK_SHELL */
@@ -448,6 +473,15 @@ bool inputs_charging(void)
 	return gpio_pin_get_dt(&chrg) > 0;
 #else
 	return false;
+#endif
+}
+
+bool inputs_charge_done(void)
+{
+#if HAS_CHRG
+	return vin_present && gpio_pin_get_dt(&chrg) == 0;
+#else
+	return false; /* no charger status on this board */
 #endif
 }
 

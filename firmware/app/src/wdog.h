@@ -7,6 +7,10 @@
  */
 #pragma once
 
+#include <stdint.h>
+
 int wdog_init(void);
+/* Why the chip started (hwinfo RESET_* bits), read and cleared by wdog_init(). */
+uint32_t wdog_reset_cause(void);
 void wdog_feed(void);
 void wdog_stop(void);
