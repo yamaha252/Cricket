@@ -157,7 +157,7 @@ firmware/build.sh nrf54l15dk/nrf54l15/cpuapp -p always -- -DEXTRA_DTC_OVERLAY_FI
 
 Режим поиска (SEARCH, D-46) проверен на DK 2026-12-01: `sim search 1` даёт `search mode: every 100 ms for 60 s` и оба набора `every 100 ms`, ровно через 60 с — прежние интервалы; `sim search 0` выключает, `sim search 20` даёт 600 с; армирование пишет `search mode off: flying`, в полёте команда игнорируется; смена режима (STANDBY → ON_DRONE, ALARM → STANDBY) интервал 100 мс не трогает; команда с привязанного Pixel 7 Pro принимается.
 
-D-52 проверен на DK 2026-12-01: `sim wake` при `sim batt` 0 / 4100 / 3850 / 3720 / 3600 — `awake`, `awake, charge 3 of 3`, `2 of 3`, `1 of 3`, `low battery`; `sim batt 3600`, `sim vin on` — `preflight: battery 3600 mV (low), MSP ok` и `low battery`, флаг в рекламе виден приложению; при 4000 мВ — `test`. Не проверено: настоящий выход из System OFF по Button 0 (после `sim btn hold 9` нажать Button 0: в логе должно быть `woken by the button`) и снятие флага по сигналу зарядника.
+D-52 проверен на DK 2026-12-01: `sim wake` при `sim batt` 0 / 4100 / 3850 / 3720 / 3600 — `awake`, `awake, charge 3 of 3`, `2 of 3`, `1 of 3`, `low battery`; `sim batt 3600`, `sim vin on` — `preflight: battery 3600 mV (low), MSP ok` и `low battery`, флаг в рекламе виден приложению; при 4000 мВ — `test`. Настоящий выход из System OFF проверен там же: после `sim btn hold 9` (`STANDBY -> SHIP`, `System OFF`) нажатие Button 0 перезапускает плату, в логе `SHIP -> STANDBY`, `woken by the button, battery 0 mV`, `awake`; привязка сохранена. Не проверено: снятие флага по сигналу зарядника.
 
 D-47 и D-48 проверены на DK 2026-12-01 (D-49):
 
@@ -172,7 +172,7 @@ D-47 и D-48 проверены на DK 2026-12-01 (D-49):
 
 Привязка телефона, у которого осталась старая привязка к стёртому маячку (Pixel 7 Pro, Android 17): телефон при подключении сам начинает привязку заново и ждёт подтверждения уведомления «Pairing request»; без подтверждения маячок через 30 с пишет `SMP Timeout`, `pairing failed (9)` и рвёт соединение; с подтверждением — `paired with …, bonded 1`.
 
-Не проверено на железе: SEARCH с непривязанного телефона в тревоге; фактическая мощность +8 dBm (выбранную мощность пишет только отладочный уровень лога `adv`; предупреждения `TX power not set` на DK нет); выход из System OFF по Button 0.
+Не проверено на железе: SEARCH с непривязанного телефона в тревоге; фактическая мощность +8 dBm (выбранную мощность пишет только отладочный уровень лога `adv`; предупреждения `TX power not set` на DK нет).
 
 ### Сторожевой таймер
 
