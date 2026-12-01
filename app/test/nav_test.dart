@@ -8,6 +8,7 @@ import 'package:cricket/state/nav.dart';
 import 'package:cricket/ui/beacons_page.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// A status payload: mode, flags, second flags; position when [gps].
 Uint8List payload({int mode = 4, int flags = 0, int flags2 = 0, bool gps = false, int gpsAgeS = 0}) {
@@ -56,6 +57,51 @@ void main() {
     // a payload saved by a build with another layout is dropped, not misread
     final old = r.toJson()..['st'] = base64Encode(Uint8List(22)..[0] = 2);
     expect(BeaconRecord.fromJson(old), isNull);
+  });
+
+  test('what the watch heard while the app was closed is taken over when newer', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    SharedPreferences.setMockInitialValues({});
+    final store = BeaconStore();
+    await store.loaded;
+    String watch(Uint8List st, DateTime t, {bool place = false}) => jsonEncode({
+          '3778641339': {
+            'st': base64Encode(st),
+            'addr': 'D9:65:05:82:8A:B4',
+            't': t.millisecondsSinceEpoch,
+            'rssi': -91,
+            if (place) ...{'lat': 51.4, 'lon': 71.4, 'acc': 12.0},
+          },
+        });
+    final now = DateTime.now();
+
+    // The watch follows own beacons only: a record of one that is no longer
+    // own (removed from the list since) is not brought back.
+    expect(store.mergeWatch(watch(payload(mode: 2), now)), 0);
+    expect(store.beacons, isEmpty);
+    store.setMine(0xE1397DBB, 'DK');
+
+    // Unknown to the app: appears as a record that was heard, not as one on the air.
+    expect(store.mergeWatch(watch(payload(mode: 2, gps: true), now.subtract(const Duration(minutes: 5)), place: true)), 1);
+    final r = store.beacons[0xE1397DBB]!;
+    expect(r.status.mode, BeaconMode.alarm);
+    expect(r.status.hasPosition, isTrue);
+    expect(r.heardAt!.lat, 51.4);
+    expect(r.heardRssi, -91);
+    expect(r.fresh, isFalse);
+
+    // An older packet changes nothing; a newer one updates the same record
+    // and keeps the place when the watch had no fix.
+    expect(store.mergeWatch(watch(payload(mode: 4), now.subtract(const Duration(hours: 1)))), 0);
+    expect(r.status.mode, BeaconMode.alarm);
+    expect(store.mergeWatch(watch(payload(mode: 3), now.subtract(const Duration(minutes: 1)))), 1);
+    expect(identical(store.beacons[0xE1397DBB], r), isTrue);
+    expect(r.status.mode, BeaconMode.beacon);
+    expect(r.heardAt!.lat, 51.4);
+
+    expect(store.mergeWatch('not json'), 0);
+    expect(store.mergeWatch(jsonEncode({'1': {'st': 'AAAA'}})), 0);
+    store.dispose();
   });
 
   test('"flying" is not said about a record that is days old', () {

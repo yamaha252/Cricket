@@ -180,8 +180,11 @@ enum ScanState { idle, noPermission, bluetoothOff, unsupported, scanning, failed
 
 class BeaconStore extends ChangeNotifier {
   BeaconStore() {
-    _load();
+    loaded = _load();
   }
+
+  /// Completes when the lists kept on the phone have been read.
+  late final Future<void> loaded;
 
   final Map<int, BeaconRecord> beacons = {};
 
@@ -291,6 +294,51 @@ class BeaconStore extends ChangeNotifier {
         debugPrint('Saved beacon is damaged: $e'); // the others are still good
       }
     }
+  }
+
+  /// Takes over what the watch service heard while the app was closed
+  /// ([json] from Ble.watchSeen): a packet newer than the record the app has
+  /// replaces it, so the last position of a lost drone is not missed.
+  /// Returns how many records changed.
+  int mergeWatch(String json) {
+    final Map all;
+    try {
+      all = jsonDecode(json) as Map;
+    } catch (e) {
+      debugPrint('Watch records are damaged: $e');
+      return 0;
+    }
+    var n = 0;
+    for (final j in all.values) {
+      try {
+        final w = BeaconRecord.fromJson(j as Map);
+        // The watch keeps what it heard of beacons that were own then: one
+        // since removed from the list must not come back from there.
+        if (w == null || !mine.containsKey(w.id)) continue;
+        final r = beacons[w.id];
+        if (r != null && !w.lastSeen.isAfter(r.lastSeen)) continue;
+        if (r == null) {
+          beacons[w.id] = w;
+        } else {
+          // the same record object stays: pages hold on to it
+          r
+            ..status = w.status
+            ..raw = w.raw
+            ..lastSeen = w.lastSeen
+            ..heardAt = w.heardAt ?? r.heardAt
+            ..heardRssi = w.heardRssi ?? r.heardRssi;
+          if (w.address.isNotEmpty) r.address = w.address;
+        }
+        n++;
+      } catch (e) {
+        debugPrint('Watch record is damaged: $e');
+      }
+    }
+    if (n > 0) {
+      _seenDirty = true;
+      notifyListeners();
+    }
+    return n;
   }
 
   /// Writes the beacon list to the phone now (the app is going to the

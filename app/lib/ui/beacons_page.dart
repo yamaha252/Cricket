@@ -23,6 +23,7 @@ class BeaconsPage extends StatelessWidget {
           return ListView(
             children: [
               _ScanBanner(store: store),
+              const _WatchSwitch(),
               if (list.isEmpty && store.state == ScanState.scanning)
                 Padding(
                   padding: const EdgeInsets.all(32),
@@ -94,6 +95,34 @@ class _ScanBanner extends StatelessWidget {
         color: Theme.of(context).colorScheme.errorContainer,
         child: ListTile(leading: Icon(icon), title: Text(text), trailing: action),
       );
+}
+
+/// The watch: notifications about own beacons while the app is closed.
+class _WatchSwitch extends StatelessWidget {
+  const _WatchSwitch();
+
+  @override
+  Widget build(BuildContext context) {
+    final watch = Services.of(context).watch;
+    if (!watch.available) return const SizedBox.shrink();
+    return ListenableBuilder(
+      listenable: watch,
+      builder: (context, _) => SwitchListTile(
+        secondary: const Icon(Icons.notifications_active_outlined),
+        title: const Text('Сторож'),
+        subtitle: Text(!watch.on
+            ? 'Сообщит о тревоге своего маячка, когда приложение закрыто'
+            : watch.running
+                ? 'Слушает эфир в фоне. В шторке висит уведомление, батарея телефона расходуется быстрее'
+                : 'Остановлен системой: выключите и включите снова'),
+        value: watch.on,
+        onChanged: (v) async {
+          final problem = await watch.setOn(v);
+          if (problem != null && context.mounted) showSnack(context, problem);
+        },
+      ),
+    );
+  }
 }
 
 class _BeaconTile extends StatelessWidget {

@@ -48,6 +48,7 @@ class CricketBle(private val activity: Activity, messenger: BinaryMessenger) :
 
     companion object {
         const val PERMISSION_REQUEST = 0xC1
+        const val NOTIFY_REQUEST = 0xC2
         const val COMPANY_ID = 0xFFFF
         const val PROTOCOL_VERSION: Byte = 2
         const val SCAN_REFRESH_MS = 270_000L // under the 5-min limit of a filtered scan
@@ -67,6 +68,11 @@ class CricketBle(private val activity: Activity, messenger: BinaryMessenger) :
     private var pending: MethodChannel.Result? = null
     private var tone: ToneGenerator? = null
     private var permissionResult: MethodChannel.Result? = null
+    private var notifyResult: MethodChannel.Result? = null
+
+    /** Android 13+ asks the user before an app may post notifications. */
+    private fun canNotify() = Build.VERSION.SDK_INT < 33 ||
+        activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
     private fun neededPermissions(): Array<String> =
         if (Build.VERSION.SDK_INT >= 31) arrayOf(
@@ -81,8 +87,13 @@ class CricketBle(private val activity: Activity, messenger: BinaryMessenger) :
 
     /** Forwarded from MainActivity.onRequestPermissionsResult. */
     fun onPermissionsResult(requestCode: Int) {
-        if (requestCode == PERMISSION_REQUEST) permissionResult?.success(hasPermissions())
-        permissionResult = null
+        if (requestCode == PERMISSION_REQUEST) {
+            permissionResult?.success(hasPermissions())
+            permissionResult = null
+        } else if (requestCode == NOTIFY_REQUEST) {
+            notifyResult?.success(canNotify())
+            notifyResult = null
+        }
     }
 
     private val receiver = object : BroadcastReceiver() {
@@ -115,6 +126,8 @@ class CricketBle(private val activity: Activity, messenger: BinaryMessenger) :
             override fun onListen(args: Any?, sink: EventChannel.EventSink?) { connSink = sink }
             override fun onCancel(args: Any?) { connSink = null }
         })
+        // the watch can be switched off from its notification while the app is on screen
+        WatchService.onChange = { emitConn(mapOf("event" to "watch")) }
         val filter = IntentFilter().apply {
             addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
             addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
@@ -131,6 +144,7 @@ class CricketBle(private val activity: Activity, messenger: BinaryMessenger) :
     }
 
     fun dispose() {
+        WatchService.onChange = null
         stopScan()
         gatt?.close()
         gatt = null
@@ -154,6 +168,23 @@ class CricketBle(private val activity: Activity, messenger: BinaryMessenger) :
                     activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                         Uri.fromParts("package", activity.packageName, null)))
                     result.success(null)
+                }
+                // The watch: WatchService listens for own beacons while the app is closed.
+                "watchStart" -> {
+                    if (!hasPermissions() || !canNotify()) return result.success(false)
+                    val mine = call.argument<Map<String, String>>("mine") ?: emptyMap()
+                    WatchService.start(ctx, mine)
+                    result.success(true)
+                }
+                "watchStop" -> { WatchService.stop(ctx); result.success(null) }
+                "watchState" -> result.success(mapOf(
+                    "wanted" to WatchService.wanted(ctx), "running" to WatchService.running))
+                "watchSeen" -> result.success(WatchService.seen(ctx))
+                "requestNotifications" -> {
+                    if (canNotify()) return result.success(true)
+                    notifyResult?.success(false)
+                    notifyResult = result
+                    activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFY_REQUEST)
                 }
                 "openMap" -> {
                     // The point in whatever maps app the phone has (walking or driving there)

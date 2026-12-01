@@ -109,6 +109,54 @@ class Ble {
   Future<void> openAppSettings() => _m.invokeMethod('openAppSettings');
   Future<void> requestEnable() => _m.invokeMethod('requestEnable');
 
+  // The watch (Android): a foreground service that listens for own beacons
+  // while the app is closed and notifies about one in trouble.
+
+  /// Starts the watch for the beacons [mine] (id → label), or updates their
+  /// list when it runs. False without the Bluetooth, location or notification
+  /// permission, and on a platform that has no watch.
+  Future<bool> watchStart(Map<int, String> mine) async {
+    try {
+      return await _m.invokeMethod<bool>(
+              'watchStart', {'mine': mine.map((k, v) => MapEntry(k.toString(), v))}) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> watchStop() => _m.invokeMethod('watchStop').catchError((_) {});
+
+  /// wanted: switched on by the user; running: the service is alive (the
+  /// system may have stopped it). Null where there is no watch.
+  Future<({bool wanted, bool running})?> watchState() async {
+    try {
+      final m = await _m.invokeMethod<Map>('watchState');
+      if (m == null) return null;
+      return (wanted: m['wanted'] == true, running: m['running'] == true);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// What the watch heard, as JSON: beacon id → {st (base64 status), addr, t,
+  /// rssi, lat, lon, acc}.
+  Future<String> watchSeen() async {
+    try {
+      return await _m.invokeMethod<String>('watchSeen') ?? '{}';
+    } catch (_) {
+      return '{}';
+    }
+  }
+
+  Future<bool> requestNotifications() async {
+    try {
+      return await _m.invokeMethod<bool>('requestNotifications') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Opens the point in the phone's maps app; false when there is none.
   Future<bool> openMap(double lat, double lon, String label) async {
     try {

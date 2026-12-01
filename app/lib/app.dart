@@ -7,6 +7,7 @@ import 'map/tiles.dart';
 import 'state/beacons.dart';
 import 'state/locator.dart';
 import 'state/position.dart';
+import 'state/watch.dart';
 import 'ui/beacons_page.dart';
 import 'ui/map_page.dart';
 import 'ui/offline_maps_page.dart';
@@ -50,6 +51,7 @@ class Services extends InheritedWidget {
     required this.locator,
     required this.map,
     required this.tab,
+    required this.watch,
     required super.child,
   });
 
@@ -68,6 +70,7 @@ class Services extends InheritedWidget {
       locator: LocatorService(beacons, position),
       map: MapState()..load(),
       tab: ValueNotifier(0),
+      watch: WatchState(beacons),
       child: const SizedBox(),
     );
   }
@@ -78,6 +81,7 @@ class Services extends InheritedWidget {
         locator: locator,
         map: map,
         tab: tab,
+        watch: watch,
         child: child,
       );
 
@@ -86,6 +90,7 @@ class Services extends InheritedWidget {
   final LocatorService locator;
   final MapState map;
   final ValueNotifier<int> tab;
+  final WatchState watch;
 
   static Services of(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<Services>()!;
@@ -142,6 +147,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final s = Services.of(context);
       // Bluetooth permissions first, then location (one dialog at a time).
       s.beacons.start().then((_) => s.position.start());
+      // after the saved list is read, or a record from the watch would be
+      // taken for one already known
+      s.beacons.loaded.then((_) => s.watch.sync());
     }
   }
 
@@ -153,6 +161,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       // bring the dialog straight back. The banner button asks again.
       s.beacons.start(request: false);
       s.position.start(request: false);
+      s.watch.sync();
     } else if (state == AppLifecycleState.paused) {
       s.beacons.flush(); // the app may be killed in the background
       // Keep scanning in the background only while a track is being recorded.
